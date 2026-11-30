@@ -18,7 +18,7 @@ NATIVE ENGINE (stock client, no seed anywhere)
         │     · noise offsets   8982/10074/5663/60293 (0.25 warp), 76363/53354
         │       (0.2 height), 6007/120047 (0.5 detail), 88743/50093 + 534543/1233
         │       (channels), 5003/3333311 + 12333/998373 (role accumulators),
-        │       12333/3984 (16-tile blend warp), 12333/66062? (samplers)
+        │       12333/3984 (16-tile blend warp pair)
         │     · funnel salts    0xaaee2e8 (%5 water), 0x6b5e9844 (%20 land),
         │       0x33acae61 (%10|4 feature)
         │     · gate salts      0x5235e0a4 / 0x3bdf78f3 / 0x688c4855 (columns)
