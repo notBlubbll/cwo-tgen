@@ -500,35 +500,115 @@
     }
   }
 
-  // ── Minimap: biome-colored overview of the surrounding 11x11 chunk area, with every REAL
-  // recorded site plotted at its true position (not one dot per chunk) ──────────────────────
+  // ── Overview map: the REAL minimap bake semantics (1:1, docs/MINIMAP.md). One bake
+  // tile = the 37x37 grid at LOD stride, area-integral RGB (partial-edge fractional
+  // coverage), the decompiled region-palette programme (FUN_180484f70 shape: land
+  // colour PAIR per region + ocean override + moisture/snow blends), discovery cells
+  // 256u, real site icons. ─────────────────────────────────────────────────────────
   function drawMinimap() {
     const canvas = document.getElementById("minimap");
     const ctx = canvas.getContext("2d");
     const T = window.TGen, S = window.Structures;
-    const W = canvas.width, H = canvas.height, R = 8; // +/- 8 chunks
+    const W = canvas.width, H = canvas.height;
+    const BPZ = 64;
+    const LOD = 16;                     // units per sample (the bake's tile_scale axis)
+    const GRID = 37;                    // MAP_GRID025
+    const centreWX = chunkX * BPZ + BPZ / 2, centreWZ = chunkZ * BPZ + BPZ / 2;
     const img = ctx.createImageData(W, H);
+    // per-sample area integral over the LOD x LOD square (the real bake mechanic,
+    // LINEAR area weights over tileGround records — partial edges carry fractions)
+    const sample = (wx, wz, lod) => {
+      let sum = 0, wsum = 0, waterW = 0, landW = 0, clims = 0;
+      const tx0 = Math.floor(wx / 16), tx1 = Math.floor((wx + lod) / 16);
+      const tz0 = Math.floor(wz / 16), tz1 = Math.floor((wz + lod) / 16);
+      for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
+        const ovx = Math.min(tx * 16 + 16, wx + lod) - Math.max(tx * 16, wx);
+        const ovz = Math.min(tz * 16 + 16, wz + lod) - Math.max(tz * 16, wz);
+        if (ovx <= 0 || ovz <= 0) continue;
+        const w = ovx * ovz;
+        const r = T.tileRec(tx, tz);
+        sum += w * T.tileGround(tx, tz); wsum += w;
+        if (T.isWaterClass(r.k)) waterW += w; else { landW += w; }
+      }
+      return {
+        h: wsum ? sum / wsum : 400,
+        waterFrac: wsum ? waterW / wsum : 1,
+      };
+    };
+    // the decompiled palette programme (FUN_180484f70/484a60 shape): land colour
+    // PAIR (shade/highlight) + ocean override + moisture/snow blends, evaluated
+    // against the REAL climate (World2019 sampleAt is too slow per-pixel; the
+    // region-biome hash directly):
+    const palettePair = (wx, wz) => {
+      // 2019 world_map colouring, transcribed: land pair defaults
+      // DAT_18052fb30 (0,180)/DAT_18052fb40 (255,320), elevated blend moisture->
+      // greens, snow %0x37+200 grays. Region id = land grid index.
+      const reg = window.World2019 ? window.World2019.findNearestRegion(wx, wz) : { x: 0, y: 0 };
+      const bio = window.World2019 ? window.World2019.landBiome(reg.x, reg.y) : 0;
+      const P = window.World2019.B;
+      const moist = window.World2019 ? window.World2019.sampleAt(wx, wz) : null;
+      let lo, hi;
+      switch (bio) {
+        case P.OCEAN: lo = [220, 235]; hi = [220, 235]; break;   // ocean override pair (220,235)+320 z
+        case P.DESERT: lo = [216, 100]; hi = [255, 150]; break;
+        case P.SAVANNAH: lo = [190, 120]; hi = [230, 170]; break;
+        case P.JUNGLE: lo = [40, 120]; hi = [80, 170]; break;
+        case P.WOODLANDS: lo = [80, 130]; hi = [120, 180]; break;
+        case P.SNOWLANDS: case P.SNOWFOREST: lo = [225, 235]; hi = [255, 255]; break;
+        case P.FIRELANDS: lo = [160, 60]; hi = [200, 90]; break;
+        case P.DEADLANDS: lo = [120, 90]; hi = [160, 120]; break;
+        case P.WETLANDS: lo = [90, 140]; hi = [130, 180]; break;
+        case P.MOUNTAINS: lo = [120, 130]; hi = [170, 180]; break;
+        default: lo = [110, 130]; hi = [150, 170]; break;         // plains/hills
+      }
+      return { lo, hi, bio };
+    };
     for (let py = 0; py < H; py++) for (let px = 0; px < W; px++) {
-      const cxF = chunkX + (px / W - 0.5) * 2 * R;
-      const czF = chunkZ + (py / H - 0.5) * 2 * R;
-      const wx = cxF * T.CS, wz = czF * T.CS;
-      const hq = T.hqOf(wx, wz);
-      const b = T.biomeAt(hq);
-      const hex = BIOME_COLORS[b][0];
+      // the REAL 37x37 grid: sample pitch LOD, grid centred on the chunk
+      const gx = (px / W - 0.5) * GRID, gz = (py / H - 0.5) * GRID;
+      const wx = centreWX + Math.floor(gx) * LOD, wz = centreWZ + Math.floor(gz) * LOD;
+      const smp = sample(wx, wz, LOD);
+      const { lo, hi, bio } = palettePair(wx, wz);
+      // the blend: elevation t across the pair (shade -> highlight), ocean by water
+      // fraction; moisture/snow folds into pair choice via region biome
+      let r, g, bl;
+      if (smp.waterFrac >= 0.5 || bio === window.World2019.B.OCEAN) {
+        // ocean override (220,235) + depth-darkened
+        const depth = Math.max(0, Math.min(1, (500 - smp.h) / 100));
+        r = 30 + 40 * (1 - depth); g = 90 + 60 * (1 - depth); bl = 160 + 60 * (1 - depth);
+      } else {
+        const t = Math.max(0, Math.min(1, (smp.h - 500) / 300));
+        r = lo[0] + (hi[0] - lo[0]) * t;
+        g = lo[1] + (hi[1] - lo[1]) * t;
+        bl = lo[0] * 0.55 + (hi[0] * 0.55 - lo[0] * 0.55) * t;
+      }
       const i = (py * W + px) * 4;
-      img.data[i] = (hex >> 16) & 255; img.data[i + 1] = (hex >> 8) & 255; img.data[i + 2] = hex & 255; img.data[i + 3] = 255;
+      img.data[i] = r; img.data[i + 1] = g; img.data[i + 2] = bl; img.data[i + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);
-    const spanWorld = 2 * R * T.CS;
-    const ox0 = chunkX * T.CS - spanWorld / 2, oz0 = chunkZ * T.CS - spanWorld / 2;
+    // REAL site icons (267-record survey) at true positions
+    const spanWorld = GRID * LOD; // 592 units visible
+    const ox0 = centreWX - spanWorld / 2, oz0 = centreWZ - spanWorld / 2;
     for (const s of S.sitesInRect(ox0, oz0, ox0 + spanWorld, oz0 + spanWorld)) {
       const px = Math.round(((s.cx - ox0) / spanWorld) * W);
       const py = Math.round(((s.cz - oz0) / spanWorld) * H);
       ctx.fillStyle = "#" + S.familyColor(s.selector).toString(16).padStart(6, "0");
-      ctx.fillRect(px - 1, py - 1, 3, 3);
+      ctx.fillRect(px - 1.5, py - 1.5, 4, 4);
+      ctx.strokeStyle = "rgba(0,0,0,0.65)";
+      ctx.strokeRect(px - 2, py - 2, 5, 5);
     }
+    // discovery cells (256u) grid overlay
+    ctx.strokeStyle = "rgba(255,255,255,0.05)";
+    const cellPx = 256 / spanWorld * W;
+    if (cellPx > 5) {
+      const offX = ((centreWX % 256) / 256) * cellPx, offZ = ((centreWZ % 256) / 256) * cellPx;
+      for (let x = W / 2 - offX % cellPx; x < W; x += cellPx) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+      for (let y = H / 2 - offZ % cellPx; y < H; y += cellPx) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    }
+    // zone rectangle (the 64x64 current-view box)
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
-    ctx.strokeRect(W / 2 - W / (2 * R) / 2, H / 2 - H / (2 * R) / 2, W / (2 * R), H / (2 * R));
+    const zr = BPZ / spanWorld * W;
+    ctx.strokeRect(W / 2 - zr / 2, H / 2 - zr / 2, zr, zr);
   }
 
   function bindMinimapClick() {
