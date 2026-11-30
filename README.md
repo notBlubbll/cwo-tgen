@@ -54,9 +54,9 @@ tools/
   tgen_reanchor.py 0.2.1 -> 0.2.5 RVA re-anchoring tool (see docs/VALIDATION.md)
 docs/
   TERRAIN_PIPELINE.md   15-stage pipeline, every formula + RVA
-  STRUCTURES.md         full BuildingType/PlaceType/PlotType catalog + variant formulas
+  STRUCTURES.md         real 37-kind POI catalog, naming grammars, exact placement math, RVAs
   SEEDING.md            how terrain/structure "seeding" actually works (no seed — position is the seed)
-  BIOMES.md             14-biome catalog, tile CLASS byte, surface colour rules
+  BIOMES.md             tile CLASS byte, surface colour rules (0.2.5-verified only)
   VALIDATION.md         what was independently re-checked in this pass, and how
 ```
 
