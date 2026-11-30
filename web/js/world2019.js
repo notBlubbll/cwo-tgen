@@ -927,6 +927,15 @@
     return 16;
   }
 
+  // Tower dimensions from the source's World::townSizeA/B and fixed
+  // World::towerStoreyCount. Keep these pure so viewers can drive the genuine
+  // per-cell tower emitter without fabricating a POI sprite or house cell.
+  function towerDimensions(cellX, cellY) {
+    const radius = P.fastRandom(cellX + 2446601, cellY) % 10 + 20;
+    const total = P.fastRandom(cellX + 381114, cellY) % 40 + 100;
+    return { radius, height: total - 2 * radius, storeys: 4 };
+  }
+
   // zoneBuildingType (verbatim decision chain over streetPoint)
   const ZBT_CACHE = new Map();
   function zoneBuildingType(cellX, cellY) {
@@ -1260,7 +1269,7 @@
     streetAmount, valleyWater, lavaChannels, poisonChannels, mountainCliffs,
     sandAmount, caveDensity, hillRidge, isBeach, roadWeight,
     surfaceInfo,
-    streetPoint, zoneBuildingType, buildCellStructure, sceneryEmit,
+    streetPoint, zoneBuildingType, buildCellStructure, sceneryEmit, towerDimensions,
     realCellRecords, cellOrigin,
     hasRoofAt, hasBattlementsAt, buildingHeightAt,
     structureLevelAt: structureLevel,

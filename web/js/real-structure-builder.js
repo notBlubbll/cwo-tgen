@@ -216,6 +216,104 @@
     return emitInto(b, site.center, env.heightAt(site.center.x, site.center.y));
   }
 
+  // The actual ZoneShapes.cpp BuildingTower emitter. The previous `tower()`
+  // helper was only a small visual approximation; this path keeps the source
+  // dimensions and construction order: townSizeB radius, townSizeA total
+  // size, four storeys, foundation, crown/dome, shafts, floors, and the
+  // per-storey balcony/pillar variants.
+  function towerExact(site, env) {
+    const P = window.Places2019;
+    const cellX = site.cellX | 0, cellY = site.cellY | 0;
+    const dims = window.World2019.towerDimensions(cellX, cellY);
+    const b = new Builder(8, 8, 0);
+    const level = (window.World2019.structureLevelAt(cellX, cellY) || 0) + 1;
+    const radius = dims.radius;
+    const height = Math.max(4, dims.height);
+    const top = level + height;
+    const color = PAL.stone, trim = PAL.marble, roof = PAL.roof;
+
+    b.setColor(color);
+    b.foundation(8, 8, level - 1, radius, height + 1);
+    const battlements = window.World2019.hasBattlementsAt(window.World2019.BT.TOWER, site.realm | 0);
+    if (battlements) {
+      b.cylinder(8, 8, top, radius + 1, 6, true, false);
+      b.cylinderShaft(8, 8, top + 2, Math.max(1, radius - 1), 4, 0);
+      for (let k = -Math.floor(radius / 5); k <= Math.floor(radius / 5); k++) {
+        b.cutBox(7 + 4 * k, 7 - radius, top + 4, 2, 2 * radius + 2, 2);
+        b.cutBox(7 - radius, 7 + 4 * k, top + 4, 2 * radius + 2, 2, 2);
+      }
+    } else {
+      b.cylinder(8, 8, top, radius + 1, 4, true, false);
+      b.cylinderShaft(8, 8, top + 2, Math.max(1, radius - 1), 2, 0);
+    }
+    if (window.World2019.hasRoofAt(window.World2019.BT.TOWER, site.realm | 0)) {
+      b.setColor(roof);
+      b.cone(8, 8, top, radius, 2 * radius);
+      b.setColor(color);
+    }
+
+    const storeys = dims.storeys;
+    const storeyHeight = Math.max(1, Math.floor(height / storeys));
+    b.cylinderShaft(8, 8, level, Math.max(1, radius - 2), storeys * storeyHeight - 2, 0);
+    b.setColor(trim);
+    b.cylinder(8, 8, level - 2, Math.max(1, radius - 2), 2, true, false);
+    b.setColor(color);
+
+    // ZoneShapes seeds rand() from fastRandom(cellX,cellY)%10000000.
+    let rng = (P.fastRandom(cellX, cellY) % 10000000) >>> 0;
+    const rand = () => {
+      rng = (Math.imul(rng, 214013) + 2531011) >>> 0;
+      return (rng >>> 16) & 0x7fff;
+    };
+    for (let storey = 0; storey < storeys; storey++) {
+      const z = storey * storeyHeight + level;
+      let variant = 0;
+      if (rand() % 4 === 0) {
+        variant = (rand() % 2) + 1;
+        if (variant === 1)
+          b.cylinderShaft(8, 8, z, radius, Math.max(1, storeyHeight - 2), 0);
+      }
+      const style = rand() % 3;
+      if (style === 0) {
+        const sx = (rand() % 12) + 10, sy = (rand() % 12) + 10;
+        b.setColor([50 + rand() % 150, 50 + rand() % 150, 50 + rand() % 150]);
+        b.box(8 - Math.floor(sx / 2), 8 - Math.floor(sy / 2), z - 1, sx, sy, 1);
+        b.setColor([150 + rand() % 100, 150 + rand() % 100, 150 + rand() % 100]);
+        b.box(8 - Math.floor(sx / 2) + 1, 8 - Math.floor(sy / 2) + 1, z - 1, Math.max(1, sx - 2), Math.max(1, sy - 2), 1);
+        b.setColor(color);
+      } else if (style === 1) {
+        for (let px = 0; px < 32; px += 16) for (let py = 0; py < 32; py += 16) {
+          const x = Math.floor((px / 16 * radius) / 2 - radius / 4 + 8);
+          const y = Math.floor((py / 16 * radius) / 2 - radius / 4 + 8);
+          const pillar = rand() % 3;
+          if (pillar === 0) b.angularPillar(x, y, z, 1, Math.max(1, storeyHeight - 2), false);
+          else if (pillar === 1) b.roundPillar(x, y, z, 1, Math.max(1, storeyHeight - 2), false);
+          else b.angularColumn(x, y, z, 1, Math.max(1, storeyHeight - 2), false);
+        }
+      } else {
+        const pillar = rand() % 3;
+        if (pillar === 0) b.angularPillar(8, 8, z, 3, Math.max(1, storeyHeight - 2), false);
+        else if (pillar === 1) b.roundPillar(8, 8, z, 3, Math.max(1, storeyHeight - 2), false);
+        else b.angularColumn(8, 8, z, 3, Math.max(1, storeyHeight - 2), false);
+      }
+      if (storey < storeys - 1) {
+        b.setColor(trim);
+        b.cylinder(8, 8, z + storeyHeight - 2, Math.max(1, radius - 2), 2, true, false);
+        b.setColor(color);
+        const count = storeyHeight - 1;
+        for (let k = 0; k < count; k++) {
+          const angle = k * Math.PI / count * 0.9 + 1.55 * Math.PI + storey * Math.PI;
+          const zz = z + 1 + k;
+          const x = Math.floor((radius - 4) * Math.cos(angle) + 8 - 3);
+          const y = Math.floor((radius - 4) * Math.sin(angle) + 8 - 3);
+          b.box(x, y, zz - 3, 6, 6, 2);
+          if (k > count - 8) b.cutBox(Math.floor((radius - 4.5) * Math.cos(angle) + 8 - 3), Math.floor((radius - 4.5) * Math.sin(angle) + 8 - 3), zz, 6, 6, 16);
+        }
+      }
+    }
+    return emitInto(b, site.center, env.heightAt(site.center.x, site.center.y));
+  }
+
   // HOUSE (2019 house profile: box rooms, 8-block storeys, slanted roof, chimney).
   function house(site, env, opts) {
     const realm = site.realm, rnd = window.Places2019.fastRandom;
@@ -670,7 +768,7 @@
   }
 
   global.RealStructures = {
-    Builder, PAL, COMPOSE_BY_ID, siteFor, castleContext, castleCell, castle,
+    Builder, PAL, COMPOSE_BY_ID, siteFor, castleContext, castleCell, castle, towerExact,
     Landmark, landmarkSpecies, landmarkForTile,
     emit: function (site, env) {
       env = env || window.Places2019.defaultEnv();

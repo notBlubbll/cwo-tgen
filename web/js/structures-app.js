@@ -14,6 +14,7 @@
   const orbit = { theta: 0.65, phi: 1.05, radius: 14, targetRadius: 14, targetTheta: 0.65, targetPhi: 1.05, y: 1, targetY: 1 };
 
   const S = window.Structures;
+  const P = window.Places2019;
   // Only kinds with a real English name are browsable (selectors 0 "none" and 3 "unnamed
   // generated terrain" have nothing to show -- see docs/STRUCTURES.md §1).
   const ALL_KINDS = S.KINDS.filter((k) => k[1] && k[1].length);
@@ -235,16 +236,57 @@
       w = d = 64; name = english[0]; seed = selector * 2654435761;
       footprintLabel = "no real site recorded — generic placeholder size";
     }
-    // REAL 0.2.5 EMITS per kind (each generator confirmed in node):
-    //   TREE(14) -> Scenery025.broadleaf/spruce/birch (verbatim OmegaScenery.cpp)
-    //   ROCK(9)  -> Scenery025.mesa (verbatim, rockWarp + top-grass cap)
-    //   HOUSE(1) -> World2019.buildCellStructure (verbatim Zone::generate + real 0.2.1 pieces)
-    //   CASTLE(2)/TOWER(15) -> castleZoneType/castlePart + wallStoneRGB masonry
-    //   others   -> the real decision code where ported; hand fallback (labelled)
+    // Use the native placement/terrain support when loaded. The survey is
+    // 0.2.5-native; several geometry recipes below are still explicitly
+    // illustrative because the exact 0.2.5 structure emitter is not yet ported.
     const WD = window.World2019, SC = window.Scenery025, OW = window.OmegaWalls;
     let vox = null; // [{x,y,z,c}]
     const family = S.familyOf(selector);
-    if (selector === 14 && SC) {
+    if (selector === 1 && WD && P && OW) {
+      // A village is a whole settlement, never a single house. Search the
+      // actual place lattice, then emit all native-decision cells in that lot.
+      // Place (0,0) is the special starter house, so it is not a village.
+      let village = null;
+      outer: for (let radius = 1; radius <= 40 && !village; radius++) {
+        for (let cy = -radius; cy <= radius && !village; cy++) {
+          for (let cx = -radius; cx <= radius && !village; cx++) {
+            if (Math.max(Math.abs(cx), Math.abs(cy)) !== radius) continue;
+            if (P.isLargePlace(cx, cy) && P.locationType(cx, cy, true) === P.PLACE.VILLAGE)
+              village = [cx, cy];
+          }
+        }
+      }
+      if (village) {
+        const [placeX, placeY] = village;
+        const rows = [];
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        // In the game, a large place is a 2x2 set of 1024-unit cells;
+        // the village plan covers 16x16 structure cells per member.
+        for (let py = 0; py < 128; py++) for (let px = 0; px < 128; px++) {
+          const cellX = placeX * 64 + px;
+          const cellY = placeY * 64 + py;
+          const st = WD.buildCellStructure(cellX, cellY);
+          if (!st || !st.vox) continue;
+          for (const [key, rgb] of st.vox) {
+            const [x, y, z] = key.split(",").map(Number);
+            const lx = x - (placeX * 1024 + 1024);
+            const ly = z - st.level;
+            const lz = y - (placeY * 1024 + 1024);
+            rows.push({ x: lx, y: ly, z: lz, c: rgb });
+            minX = Math.min(minX, lx); maxX = Math.max(maxX, lx);
+            minY = Math.min(minY, ly); maxY = Math.max(maxY, ly);
+            minZ = Math.min(minZ, lz); maxZ = Math.max(maxZ, lz);
+          }
+        }
+        if (rows.length) {
+          vox = rows;
+          footprintLabel = `village lot ${placeX},${placeY} · 128×128 cells · ${rows.length.toLocaleString()} voxels`;
+          name = `Village at ${placeX}, ${placeY}`;
+        }
+      }
+    }
+    if (!vox && selector === 14 && SC) {
       // TREE: real broadleaf (or spruce/birch by the climate)
       const stamp = new SC.Stamp(0, 0, 64);
       const temp = 0.55, hum = 0.45; // the viewer's standard climate (temperate broadleaf)
@@ -254,7 +296,7 @@
         vox.push_kind = 0;
         (vox = vox || []).push({ x: x - 32, y: z - 60, z: y - 32, c: v.c });
       }
-    } else if (selector === 9 && SC) {
+    } else if (!vox && selector === 9 && SC) {
       // ROCK: real mesa (rockWarp)
       const stamp = new SC.Stamp(0, 0, 128);
       SC.mesa(stamp, 64, 64, 160, 10, { temperature: 0.5, humidity: 0.5, elevation: 100 });
@@ -262,50 +304,39 @@
         const [x, y, z] = key.split(",").map(Number);
         (vox = vox || []).push({ x: x - 64, y: z - 160, z: y - 64, c: v.c });
       }
-    } else if ((selector === 1 || selector === 2 || selector === 15) && WD && OW) {
-      // HOUSE/CASTLE/TOWER + THE VILLAGE: real buildCellStructure cells +
-      // wallStoneRGB masonry. VILLAGE (1) = a REAL VILLAGE LOT: scan outward
-      // for the nearest VILLAGE place cell (place (0,0) special-cases to the
-      // starter house, so skip it) and emit its full 16x16-cell area.
-      if (selector === 1) {
-        let pc = null;
-        outer:
-        for (let r = 1; r <= 40 && !pc; r++) {
-          for (let cy = -r; cy <= r && !pc; cy++) for (let cx = -r; cx <= r && !pc; cx++) {
-            if (Math.max(Math.abs(cx), Math.abs(cy)) !== r) continue; // ring only
-            if (P.isLargePlace(cx, cy) && P.locationType(cx, cy, true) === P.PLACE.VILLAGE) pc = [cx, cy];
-          }
-        }
-        pc = pc || [4, -20];
-        for (let cy = 0; cy < 16; cy++) for (let cx = 0; cx < 16; cx++) {
-          const cellX = pc[0] * 64 + cx, cellY = pc[1] * 64 + cy;
-          const st = WD.buildCellStructure ? WD.buildCellStructure(cellX, cellY) : null;
-          if (!st || !st.vox) continue;
-          for (const [key, c] of st.vox) {
-            const [x, y, z] = key.split(",").map(Number);
-            const stone = OW.wallStoneRGB(x + 2147483000, y + 2147483000, z, 0x21);
-            const col = (st.type >= 27 && st.type <= 34) ? c : stone;
-            (vox = vox || []).push({
-              x: x + cx * 16 - 128, y: z - st.level, z: y + cy * 16 - 128, c: col,
-            });
-          }
-        }
-      } else {
-        // CASTLE/TOWER: the single-cell real structure at the origin
-        const st = WD.buildCellStructure ? WD.buildCellStructure(0, 0) : null;
-        if (st && st.vox) {
-          for (const [key, c] of st.vox) {
-            const [x, y, z] = key.split(",").map(Number);
-            const stone = OW.wallStoneRGB(x + 2147483000, y + 2147483000, z, 0x21);
-            (vox = vox || []).push({ x: x - 8, y: z - st.level, z: y - 8, c: stone });
-          }
-        }
-      }
+    } else if (!vox && selector === 2 && WD && OW) {
+      // Castle geometry uses the native per-cell castle plan; aggregate its
+      // actual wall/gate/keep cells rather than substituting one house cell.
+      const ctx = window.RealStructures.castleContext({
+        cellX: 4, cellY: -20, center: P.placeCenter(4, -20, true),
+      });
+      const rows = window.RealStructures.castle({
+        cellX: 4, cellY: -20, center: P.placeCenter(4, -20, true),
+      }, P.defaultEnv());
+      vox = rows || null;
+    } else if (!vox && selector === 15 && WD) {
+      // Tower recipe is not yet ported from Omega's native voxel emitter. Do not
+      // substitute a single house shell; keep the unsupported geometry explicit.
+      vox = null;
     }
-    if (!vox) {
+    if (!vox && selector !== 15) {
       // honest fallback (labelled): the real decision code isn't ported for this kind
       const rec = window.StructureBuilder.build(selector, w, d, seed, family);
       for (const [x, y, z, r, g, b] of rec.voxels) (vox = vox || []).push({ x, y, z, c: [r * 255, g * 255, b * 255] });
+    }
+    if (!vox) {
+      document.getElementById("info-footprint").textContent = `${footprintLabel} · native voxel emitter not yet decoded`;
+      document.getElementById("hud-title").textContent = english[0];
+      document.getElementById("hud-sub").textContent = `SELECTOR ${selector} · geometry not yet verified`;
+      document.getElementById("info-selector").textContent = selector;
+      document.getElementById("info-english").textContent = english.join(", ");
+      document.getElementById("info-german").textContent = german.length ? german.join(", ") : "—";
+      document.getElementById("info-sprite").textContent = artwork ? `${sprite} (${artwork})` : "—";
+      document.getElementById("info-placement").textContent = placement;
+      document.getElementById("info-count").textContent = sites.length;
+      document.getElementById("grammar-text").textContent = grammar ? `grammar: ${grammar}` : "(no naming grammar)";
+      scene.add(modelRoot);
+      return;
     }
     // emit via the unified path
     addVoxReal(modelRoot, vox, VSCALE, wireframeMode);
