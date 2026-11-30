@@ -283,14 +283,20 @@
     disposeModel();
     modelRoot = new THREE.Group();
 
-    const built = buildChunkMesh(cx, cz);
-    modelRoot.add(built.mesh);
-
     const T = window.TGen, S = window.Structures;
     const CS = T.CS;
     const ox = cx * CS, oz = cz * CS;
     // Real, recorded 0.2.5 site witnesses only (see structures.js header) -- not a generator.
     const sites = S.sitesInRect(ox, oz, ox + CS, oz + CS);
+    // REAL placement behaviour: a site's rect is FLAT ground (the stamper marks the
+    // rect and the mesh stage solves a flat base -- docs/TERRAIN_DECOMP.md ss7b /
+    // MINIMAP.md). Register real rects BEFORE terrain sampling so heights honour them.
+    T.setFlatSites(sites.map(p => ({
+      x0: p.minX, z0: p.minZ, x1: p.maxX, z1: p.maxZ,
+      h: T.tileRec(Math.floor(p.cx / 16), Math.floor(p.cz / 16)).h,
+    })));
+    const built = buildChunkMesh(cx, cz);
+    modelRoot.add(built.mesh);
     const structNodes = [];
 
     const STRUCT_SCALE = VOXEL_SCALE * 8; // structure-builder.js's "block unit" ~= 8 world voxels

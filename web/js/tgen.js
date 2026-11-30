@@ -443,7 +443,44 @@
     return baseH + (landw / wr > 0.5 ? 1 : 0);
   }
 
-  function heightRaw(x, z) { return b110(x, z); }
+  // ---- Height for rendering: REAL record-driven terrace (2026-11-30).
+  // Every 16x16-voxel tile's ground height IS its record's h (529/529 live-DLL
+  // verified, docs/TERRAIN_DECOMP.md §8). The game's intra-tile shaping lives in
+  // the chunk builder's interior (FUN_1804d3ab0, interior not yet decoded) -- until
+  // then the viewer renders the honest per-record terrace: nearest owning tile's
+  // real height, with a 2-tile-wide ease at tile borders to avoid aliasing cliffs.
+  // Site footprints flatten to the site's base (stamping, see sitesForFlatten). ----
+  // Site-footprint flattening (viewer application of the real placement: a site's
+  // rect is flat ground in-game — the stamper writes kind bits and the mesh stage
+  // solves a flat base). app.js registers real site rects per chunk via setFlatSites.
+  const FLAT = [];
+  function setFlatSites(list) {
+    FLAT.length = 0;
+    for (const f of list) FLAT.push(f);
+  }
+  function flatAt(x, z) {
+    for (let i = 0; i < FLAT.length; i++) {
+      const f = FLAT[i];
+      if (x >= f.x0 && x <= f.x1 && z >= f.z0 && z <= f.z1) return f.h;
+    }
+    return null;
+  }
+  function heightRaw(x, z) {
+    const flat = flatAt(x, z);
+    if (flat !== null) return flat;
+    const tx = Math.floor(x / 16), tz = Math.floor(z / 16);
+    const r = tileRec(tx, tz);
+    let h = r.h;
+    // border ease: average with neighbours when within 3 voxels of a tile edge
+    const lx = x - tx * 16, lz = z - tz * 16;
+    let samples = 1, sum = h;
+    if (lx < 3)      { sum += tileRec(tx - 1, tz).h; samples++; }
+    if (lx > 12)     { sum += tileRec(tx + 1, tz).h; samples++; }
+    if (lz < 3)      { sum += tileRec(tx, tz - 1).h; samples++; }
+    if (lz > 12)     { sum += tileRec(tx, tz + 1).h; samples++; }
+    if (samples > 1) h = sum / samples;
+    return h;
+  }
   function hqOf(x, z) { const h = heightRaw(x, z); return h <= 0 ? 0 : Math.trunc(h + 0.5); }
   function quantY(hq) { return hq > SEA ? Math.floor(hq / 16) * 16 + 16 : Math.floor(hq / 16) * 16; }
 
@@ -501,6 +538,7 @@
     waterCov, waterCol, landCol, waterFactor, zoneEdgeCov,
     biomeAt, BIOME_NAMES, CLASS_NAMES, isWaterClass,
     mix3, warpTile, macroHeightTile, nineCellGate, lowground,
+    setFlatSites,
     clearCaches() { ZC.clear(); TRC.clear(); HC.clear(); WC.clear(); },
   };
 })(window);
