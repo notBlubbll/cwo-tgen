@@ -1,5 +1,22 @@
 # Materials & Voxel Block Types — Full Catalog (0.2.5)
 
+**UPDATE 2026-11-30 (shader-decoded colours)**: the exact RGB constants the
+scenery generators bake into every tree/rock/leaf voxel are now decoded
+verbatim from `OmegaScenery.cpp` (cubeworld3 — the 0.2.5-accurate source;
+port shipped in `web/js/scenery025.js`):
+
+| material | generator | the real colours (0..320 RGB floats) |
+|----------|-----------|--------------------------------------|
+| BlockTree bark (broadleaf) | `broadleaf` wood palette | base `260+b*40, 160+roll%20+b*40, 60+b*30` (b, t = unit(seed+1/2) draws); gradient low→high over the trunk; inner wood brightness `1.3+0.2*(int(sqrt(dist))&1)`; **halved at write** |
+| BlockTree bark (spruce) | `spruce` flared disks | same bark formula; disks shrink `s = 1-(1-t)^3` cubic; needles from `sprucePigment`: `roll%10, roll%50+100, roll%80+50` |
+| BlockTree bark (birch) | `birch` | wood `(255, 300, 300)` flat + **flecks** `roll(x+1234+roll(y+roll(z)))&7` → `(50,50,50)`; radius 5% of width |
+| BlockLeaves (broadleaf) | `broadleafPigment` | warm/dry: `draw(20)+shift*80, draw(60)+100, draw(30)` (+light `draw(100)+50`); humid: purple/pink `r+shade, shade, b+shade` or `(180+draw(50), 120+draw(50), 240+draw(50))`; **temp<0.3 → white (220,235,320)**; crown dz-range `[-2-v, v+2]` with noise wobble 0.3 |
+| BlockLeaves (spruce) | `spruce` whorls | `sprucePigment(palette)` / `+3` at 30 spiralling positions, droop 0.3+frac*0.2 |
+| BlockLeaves (birch) | `birch` crowns | snow `(0,180,100)-(255,320,0)` gradient; leafCol white-blue in cold |
+| BlockRock (mesas) | `mesa` | body `(127,127,127)` halved; **top-grass cap** `(96,150,66)` unless dry (temp>0.75 && min(1-temp,hum)<0.25); shape test `dx²+dy²≤1` with rockWarp (Mesa .05/.3, offsets 0/9898+2337) |
+| courtyard pieces | `wallStoneRGB` (0x1800e6af0 + 0x180114e20) | base `90+roll(seed+708)%70`; **mortar bump** `h%5==0 → base+max(0, roll(h)%80-40)`; lane highlights `(base+roll(seed+salt)%25)/2`, salts 5323/123/223 |
+| building pieces | `OmegaWallPieces.inc` RGBA (cooked 0.2.1) | walls `(86,84,81)`, brick stripes (32 shades via the inner-wood shader), white window/door markers (alpha 255); NOTE: **0/28 piece streams found in the 0.2.5 DLL** — 0.2.5 builds shells procedurally (`FUN_1801b3e10` = the wall-layout resolver, quarter turns + 0x1f9/0x1fa thresholds) |
+
 Cube World Omega's terrain is, at the lowest level, a grid of stored voxels of the exact
 shape `{R, G, B, MATERIAL}` — one byte each for red, green, blue, and a **material ID**
 (confirmed: `mixed-world-flatpatch.md`, independent live-game hook research against the
