@@ -1057,6 +1057,30 @@
   }
 
 
+
+  // Real 0.2.5 landmark on a feature tile (the Scenery025 verbatim shapes):
+  // kind 'tree' -> broadleaf (real pigments by temp/humidity) or spruce/birch
+  // by the climate (temp<0.3 = spruce belt per paintTrees); rock via mesa.
+  function sceneryEmit(f) {
+    const S = global.Scenery025;
+    if (!S) return null;
+    const stamp = new S.Stamp(0, 0, 64);
+    const clim = surfaceInfo(f.tx * 16 + 8, f.tz * 16 + 8);
+    const temp = clim ? clim.temp : 0.5, hum = clim ? clim.hum : 0.5;
+    if (f.kind === "rock") {
+      S.mesa(stamp, 32, 32, Math.round(f.top), 6, {
+        temperature: temp, humidity: hum,
+        elevation: Math.max(0, Math.round(f.base) - 500),
+      });
+    } else if (temp < 0.3) {
+      S.spruce(stamp, 32, 32, Math.round(f.base), 20, Math.max(8, Math.round(f.top - f.base) - 4), temp);
+    } else {
+      S.broadleaf(stamp, 32, 32, Math.round(f.base), 20,
+        Math.max(8, Math.round(f.top - f.base) - 4), temp, hum, false);
+    }
+    return stamp;
+  }
+
   // buildCellStructure — the REAL Zone::generate house/storey case (verbatim shape):
   // foundation underpinnedBox, storey walls (thickness 2, insets where the neighbour
   // cell is built, 10-wide street openings + 2-block stairs into lower neighbours),
@@ -1209,7 +1233,7 @@
     streetAmount, valleyWater, lavaChannels, poisonChannels, mountainCliffs,
     sandAmount, caveDensity, hillRidge, isBeach, roadWeight,
     surfaceInfo,
-    streetPoint, zoneBuildingType, buildCellStructure,
+    streetPoint, zoneBuildingType, buildCellStructure, sceneryEmit,
     hasRoofAt, hasBattlementsAt, buildingHeightAt,
     structureLevelAt: structureLevel,
     houseStyleAt: houseStyle,

@@ -308,7 +308,7 @@
       for (const [dx, dy, dz, verts] of FFACES) {
         if (occ.has(okey(lx + dx, ly + dy, lz + dz))) continue;
         for (const [vx, vy, vz] of verts) {
-          fPositions.push((lx + vx) * s, gyBase + (lz + vz) * s, (ly + vy) * s);
+          fPositions.push((lx + vx) * s, (lz + vz) * s, (ly + vy) * s);
           fNorms.push(dx, dz, -dy);
           fColors.push(c[0] / 255, c[1] / 255, c[2] / 255);
         }
