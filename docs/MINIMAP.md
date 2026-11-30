@@ -1,0 +1,206 @@
+# MINIMAP.md — Minimap tiles, icons and structure linkage (0.2.5, decompiled)
+
+Status: **decoded from Ghidra decompiles of `cubeworld-avx2.dll` 0.2.5** (image
+base `0x180000000`) + the CWO+ companion mod's offset-verified headers
+(`CWO/tools/creature_map_tiles025.h`, `map_reveal025.h`, whose
+`_Static_assert(offsetof(...))` checks passed against the live DLL). Condensed
+decompiles ship in `re/decomp/`: `FUN_1804a1ce0` (bake), `FUN_1804b0ae0`
+(mesh), `FUN_1804b3fe0` (draw), `FUN_18049dde0` (open-map draw),
+`FUN_18048b970` (commit), `FUN_180484000/484a60/484f70` (region palettes).
+
+## 0. The three-stage pipeline
+
+```
+BAKE  FUN_1804a1ce0 (57.8KB)  fills a map_tile025 for one (x, y, lod) request
+ │    job call sites: 0x4c1fc8 (initial) + 0x4c24dd (refresh), both -> bake
+ ├─ regenerates the area's terrain THROUGH THE REAL WORLDGEN CHAIN:
+ │    FUN_180114f70 (3x3 base-tile context), FUN_18022f2d0 (POI placer!)
+ │    + FUN_180236130 (post pass), FUN_18022f120 (full tile+POI twice)
+ │  => the minimap shows THE SAME site records the world uses
+ ├─ discovery bounds := ((x - 0x100) >> 8) ... ((x + lod*0x22 + 0x100) >> 8)
+ ├─ copies the exploration mask (memcpy tile+0x52390 <- param_6, 0x208)
+ ├─ clears rgb/height (memset tile+0x14, 0x518d4), resets icons/regions
+ ├─ integrates top-most colour per LOD sample into rgb[80][37][37][3]
+ └─ sets staged-ready flag (byte tile+0x53250 |= 1) under mutex tile+0x53258
+
+MESH  FUN_1804b0ae0 (4222B)  turns rgb+height into the tile mesh
+ └─ crops 32x32 at offset (2,2), reading storage index (4,4); no icon refs
+
+DRAW  FUN_1804b3fe0 (36.2KB)  = world_map::draw, 25-param ABI (mod-verified:
+ │    call site 0x181067 -> 0x4b3fe0). Sibling FUN_18049dde0 (24-param,
+ │    open-map variant) shares the same inline commit.
+ ├─ fetches tiles via FUN_1804a7d70(cellX * stride + ..., lod)
+ ├─ COMMITS stale staging (below) inline: staged -> live under the mutex
+ ├─ renders terrain from live rgb/height
+ ├─ consumes REGIONS (stride 0x24 = 36B) at tile+0x51f08 for overlays
+ └─ draws overlays: inventory, party, accounts (other players), entities
+      (creatures), the map PIN (icon/marked/mark_x/mark_y params)
+```
+
+## 1. `map_tile025` — the minimap tile (offset-verified)
+
+From `creature_map_tiles025.h` (asserts passed vs the live DLL); base+0x14
+onward is cleared wholesale by the bake (`memset(tile+0x14, 0, 0x518d4)`):
+
+| offset | field | meaning |
+|--------|-------|---------|
+| +0x00  | `worker_state[0x10]`, `int mesh` | job bookkeeping; live mesh id at +0x10 |
+| +0x14  | `rgb[80][37][37][3]` | integrated top colour per LOD sample; **zero RGB = air** (80 depth layers) |
+| +0x50384 | `height[37][37]` | layer-0 column height in LOD cells |
+| +0x518e8 | `base_z`, `max_height` | mesh Z base / relief clamp (<= 254) |
+| +0x518f0 | `discovery_left/right/top/bottom` | discovery-cell bounds, from `(x -+ 0x100) >> 8` |
+| +0x51900 | `terrain_icons[64][24]` | **up to 64 minimap ICON records per tile** |
+| +0x51f00 | `terrain_icon_count` (u64) | |
+| +0x51f08 | `regions[32][36]` | **up to 32 region-label records** |
+| +0x52388 | `region_count` (u64) | |
+| +0x52390 | `explored` (`map_exploration025`, 0x208) | fog-of-war mask |
+| +0x525a0..+0x53248 | STAGING SHADOW | staged `base_z/max_height` pair (+0x525a0), discovery bounds (+0x525a8/0x525b0), **staged icons 0x608** (+0x525b8), staged regions 0x488 (+0x52bc0), staged explored 0x208 (+0x53048) |
+| +0x53250 | ready flag (byte, bit0) | staged data pending |
+| +0x53258 | mutex | guards the commit |
+
+Double-buffer commit = `FUN_18048b970` (149B, also INLINED in both draws):
+under the mutex, if ready bit0 set, swap staged->live
+(`+0x525a0/0x525a8/0x525b0` u64 pairs; `memcpy +0x51900 <- +0x525b8, 0x608`;
+`memcpy +0x51f08 <- +0x52bc0, 0x488`; `memcpy +0x52390 <- +0x53048, 0x208`),
+mesh-id swap (+0x10 <-> +0x5259c, old released via pool `DAT_180712b68`),
+then clear both ready flags.
+
+## 2. Exploration / fog-of-war (`map_exploration025`, 0x208 bytes)
+
+- **Discovery cells span 256 world units**; `rows[y & 63]` holds the x bits
+  (64 x 64 bits). `origin_x/origin_y` anchor the window.
+- The renderer rounds the view to a `32*LOD` tile and requests offsets
+  -3..+3; the HUD adds a half-tile before rounding, the open map does not.
+  Maximum span 57 discovery cells, so 64 rows suffice.
+- Cache revision consumed by draw: `(1 << 62) | (origin_y << 24) | origin_x`
+  — changes with the displayed WINDOW, not per frame (fewer invalidations).
+- `replicated::area_exploration_buffer` is server-replicated player state:
+  never write it from outside (CWO+ rule baked into the mod headers).
+
+## 3. Minimap ICONS — `terrain_icons[64][24]`
+
+- Up to **64 icons per baked tile**, each a **24-byte (0x18) record** — the
+  SAME record shape as the world's site/POI records (bytes +0x15/+0x16 =
+  kind/sub selector, +0x11 sub-position nibbles, +0x0F class, +0x04 footprint
+  size bits, +0x17 bit6 flags — see STRUCTURES.md §2 and the extractor).
+- The bake INITIALISES each record before refill (decompile-verified reset
+  loop at `tile+0x51916`, stride 0x18):
+  `u16@+0x00 = 0x7f (127)`, `byte@+0x02 = 0`, `bytes +0x04..+0x13 = 0`,
+  `u16@+0x14 = 1`, `byte@+0x16 = 0`, then `terrain_icon_count = 0`.
+- **What they point at**: the bake regenerates terrain through the REAL
+  pipeline (`FUN_18022f2d0` POI placer + `FUN_18022f120`), so every icon
+  corresponds to a real site record placed by the same code that builds the
+  world — kind/sub selector bytes index the icon-sprite table (§5), and the
+  position is the site's projected center
+  `[(l+r)*8, (t+b)*8]` from bounds `l*16..r*16` (extractor `projection()`,
+  267-stock-site-verified).
+- Overlay icons are NOT tile records: party members, other accounts'
+  players, entities (creatures) and the map PIN are drawn by
+  `world_map::draw` from the live arguments (`inventory/party/accounts/
+  entities/option/icon/marked/mark_x/mark_y`), on top of baked terrain.
+- Resolution-independent rendering: "a distant LOD sample covers a square of
+  voxels (including partial edges), so a narrow structure cannot flicker
+  in/out with the sampling phase" (integral-based colour sums, mod header).
+
+## 4. Regions — `regions[32][36]` and the colour palettes
+
+Region labels are 36-byte records; `world_map::draw` walks them at 0x24
+stride from `tile+0x51f08` and paints terrain by region. The palettes are
+generated by three fully decompiled functions (xorshift hash
+`(x>>16 ^ x ^ 0x3d) * 9 >>4 * 0x27d4eb2d >>15` over per-region seed ids,
+lane salts +0..+8):
+
+- **`FUN_180484f70`** — land colour PAIR (shade + highlight):
+  defaults `DAT_18052fb30 = (0.0, 180.0)` / `DAT_18052fb40 = (255.0, 320.0)`
+  (+z 100.0); ocean-floor override `param < 0.30` (`DAT_1804fe5fc`) forces
+  both to `DAT_1804ff0a0 = (220.0, 235.0)` with z=320.0; moisture blend
+  (`> 0.01`, `DAT_1804fe604`) lerps toward `%0x50+140` greens / `%0x1e+60`
+  blues; snow blend (`> 0.30`) toward `%0x37+200` grays.
+- **`FUN_180484a60`** — the elevated variant of the same pair
+  (red toward 100.0, green `%0x50+140`, blue `%0x1e+60`), same snow blend.
+- **`FUN_180484000`** — water/shore pair generator: rng seed
+  `DAT_180501ac0 * id + DAT_18052fb10 {983, 43243}`; three branches:
+  deep water (`rand%1000/1000 < (p + (-0.35)) * 0.5`, red `-20..0`,
+  green `100..149`, blue `0..29` + shore +50..149), ice (`p < 0.5`:
+  red `200..254`, green `0..149`, blue `0..49` + shore +60..159), or the
+  normal dual-lake-palette branch seeded by `DAT_18052fb20 {180, 120}`;
+  elevated/snow blends as above; `p < 0.30` forces both to (220, 235, 320).
+
+## 5. Icon sprite table — selector -> sprite -> artwork (0.2.5-verified)
+
+Extracted from the live binary into `PointOfInterestKinds025.json` (37
+selectors). Sprites 363-441 are the map icon atlas entries; artwork names
+are the `.cub` prop files. Selector 0 and 3 place no icon; DUNGEON (30/31)
+shares the cave icon; GRAVEYARD (32) resolves actor Z natively.
+
+| sel | sprite | artwork | structure |
+|-----|--------|---------|-----------|
+| 1   | 363 | icon-village.cub | VILLAGE |
+| 2   | 364 | icon-castle.cub | CASTLE |
+| 4   | 135 | icon-camp.cub | CAMP |
+| 5   | 365 | icon-ancient-site.cub | RUINS |
+| 6   | 366 | icon-ancient-shrine.cub | SHRINE |
+| 7   | 367 | icon-clearance.cub | CLEARING |
+| 8   | 368 | icon-plateau.cub | PLATEAU |
+| 9   | 369 | icon-rock.cub | ROCK |
+| 10  | 370 | icon-riverbank.cub | RIVERBANK |
+| 11  | 371 | icon-current.cub | CURRENT |
+| 12  | 372 | icon-source.cub | SPRING |
+| 13  | 373 | icon-cave.cub | CAVE |
+| 14  | 374 | icon-tree.cub | TREE |
+| 15  | 375 | icon-tower.cub | TOWER |
+| 16  | 376 | icon-watchtower.cub | WATCHTOWER |
+| 17  | 377 | icon-crypt.cub | CRYPT |
+| 18  | 378 | icon-hill.cub | HILL |
+| 19  | 379 | icon-pond.cub | POND |
+| 20  | 380 | icon-ruined-chapel.cub | RUINED CHAPEL |
+| 21  | 381 | icon-mausoleum.cub | MAUSOLEUM |
+| 22  | 382 | icon-outpost.cub | OUTPOST |
+| 23  | 383 | icon-stone-circle.cub | STONE CIRCLE |
+| 24  | 384 | icon-archive.cub | RUINED ARCHIVE |
+| 25  | 385 | icon-roadside-inn.cub | ROADSIDE INN |
+| 26  | 386 | icon-farmstead.cub | FARMSTEAD |
+| 27  | 387 | icon-lumber-hut.cub | LUMBER HUT |
+| 28  | 388 | icon-roadside-post.cub | ROADSIDE POST |
+| 29  | 389 | icon-windmill.cub | WINDMILL |
+| 30  | 373 | icon-cave.cub | DUNGEON (named, no separate footprint) |
+| 31  | 373 | icon-cave.cub | DUNGEON |
+| 32  | 412 | icon-gravesite.cub | GRAVEYARD |
+| 33  | 413 | icon-fort.cub | FORT |
+| 34  | 414 | icon-ruined-fort.cub | RUINED FORT |
+| 35  | 441 | icon-mage-tower.cub | MAGE TOWER |
+| 36  | 417 | icon-gnoll.cub | GNOLL SETTLEMENT |
+
+HUD-only artwork (sprites 127-192, 66 entries: icon-inn.cub 127,
+icon-artifact-socket.cub 157, icon-lever.cub 192, ...) belongs to the HUD
+widget layer, not map icons — see STRUCTURES.md §1b.
+
+## 6. Key RVAs (0.2.5, image base `0x180000000`)
+
+| RVA | role |
+|-----|------|
+| 0x4a1ce0 | map bake (fills map_tile025, calls the real worldgen chain) |
+| 0x4b0ae0 | map mesher (rgb+height -> tile mesh, crops 32x32 @(2,2)) |
+| 0x4b3fe0 | `world_map::draw` (25-param; patched call site 0x181067) |
+| 0x49dde0 | sibling draw (24-param, open-map; same inline commit) |
+| 0x48b970 | standalone staged->live commit (also inlined in both draws) |
+| 0x484000 / 0x484a60 / 0x484f70 | region water / elevated / land colour pairs |
+| 0x4c1fc8 / 0x4c24dd | bake job call sites (initial + refresh) |
+| 0x4af83c | mesher call site |
+
+Bake job struct (queue): 0xc00-byte stride entries, sentinel 0x7fffffff at
++0xc06c, status=2 completion signal + `_Cnd_broadcast`.
+
+## 7. Honest gaps
+
+1. The exact per-field meaning INSIDE a filled `terrain_icons[24]` record
+   beyond the reset defaults (the reset is decompiled; the REFILL path is
+   spread across the bake's 57.8KB and not fully transcribed). Strong
+   evidence says the site-record shape (kind/sub@+0x15/16 etc.).
+2. `world_map::draw` (7896 condensed lines) not transcribed line-by-line;
+   its region iteration (0x24 stride), commit and overlay params are
+   confirmed, the icon-quad emission details are not.
+3. Region LABEL/name bytes inside `regions[32][36]` (36B record) not decoded.
+4. CWO+ mod headers assert TimeDateStamp `0x6afa22ab` / SizeOfImage
+   `0x751000` for the compatible AVX2 build; the current release file hashes
+   `574fe21b…` (extractor-canonical `AVX`), directory names remain stale.

@@ -134,7 +134,9 @@ name bank) — this is read directly from the binary, not an artifact of our ext
 
 A second, separate contiguous run of sprite ids is pure HUD/UI iconography (shop types, mood
 icons, mission icons) with no associated `PoiKind025` — included here for completeness since
-it shares the same sprite-id address space as the POI icons above.
+it shares the same sprite-id address space as the POI icons above. Note the FIRST sprite of
+this run (127, `icon-inn.cub`) equals the bake's icon-record reset value (`u16@+0x00 = 127`,
+see `docs/MINIMAP.md` §3).
 
 | Sprite | Artwork |
 |---|---|

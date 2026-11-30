@@ -45,6 +45,23 @@ Details: `docs/TERRAIN_DECOMP.md`. Provenance note: the release-file bytes at
 `574fe21b…23b75c8f17` (15 stock tables verified inside) — directory name and
 file contents disagree; recorded as-is.
 
+## 0a. Minimap system — tiles + icons (NEW this pass)
+
+Decompiled the whole minimap pipeline (`docs/MINIMAP.md`): bake
+`FUN_1804a1ce0` (regenerates terrain through the REAL worldgen chain,
+incl. the POI placer), mesher `FUN_1804b0ae0`, `world_map::draw`
+`FUN_1804b3fe0` (25-param ABI, matches the mod hook's typedef exactly),
+the staged->live commit `FUN_18048b970` (+ its inline copies in both
+draws), and the three region-colour generators `FUN_180484000/484a60/
+484f70` (palettes: land pairs (0,180)/(255,320), ocean override (220,235)
++320, moisture/snow blends, exact hash lanes + constants pulled from the
+DLL). The `map_tile025` tile struct (rgb[80][37][37][3], height[37][37],
+terrain_icons[64][24], regions[32][36], explored 0x208) is confirmed by
+the CWO+ mod's `_Static_assert(offsetof(...))` checks against the live
+binary. Icon-record reset loop decoded (u16@+0=127, u16@+0x14=1);
+icon<->structure sprite table (37 selectors -> sprites 363-441 ->
+icon-*.cub) documented in `docs/MINIMAP.md` §5.
+
 ## 1. Noise table — re-extracted directly from the 0.2.5 binary (this pass)
 
 Target: `cubeworld-avx2.dll`, SHA256 `c5c08b24fcc63a692445e9623a882440ca13b6da9241eeea74af5aed95f5c8f2`
