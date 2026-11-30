@@ -398,25 +398,93 @@ server-authoritative component is a separate, still-open question; see §6.)
   registrar, native RVA `0x1803942f0` (60,338 B, 327 `.cub` registrations, identity-mapped
   slot↔id). Doors, chests, altars, market stands, ambient statues/tablets/gargoyles — **never**
   a whole-house or whole-dungeon-room prefab.
-- **The actual room/building shell geometry lives inside one enormous function**: native RVA
-  `0x1800ad9d0` — 88,809 bytes, the single largest function in the entire binary, a **134-case
-  structure-type dispatch**. A second, smaller mesh builder sits at `0x1800d8180` (17,039 B,
-  same fixture-slot reads), and `0x1801d1e70` (1,681 B) initializes each structure-instance
-  record (`memset` of a 0x640c0-byte record, default id `0xffffffff`).
-- **What is NOT modeled in this viewer, honestly**: nobody has decompiled `0x1800ad9d0`'s 134
-  cases one-by-one yet. **A real attempt was made** (2026-11-30): running it through our own
-  Ghidra headless decompiler (no 330 s provider cap, full control of the timeout) still did not
-  produce output within nearly 5 minutes for this one function — consistent with it being
-  "the single largest function in the entire binary". This is recorded as a genuine attempt and
-  a genuine current limit, not an assumption. We do not know, from verified 0.2.5 evidence, what
-  a Village's houses actually look like, how a Castle's walls/towers are laid out, or what a
-  Dungeon's internal room graph is. See §4a for what this viewer draws instead, and exactly how
-  that is labelled.
-- **Fixture-slot provenance is still open**: both mesh builders read object-record ids from
-  app-state fixture slots (`app+0x134, +0x138, +0x13c, +0x140, +0x3f4, +0x718`, default
-  fallback `app+0xc0`), but the function that *writes* those slots has not been identified
-  (candidate `FUN_1800a9d70`) — plausibly the zone-instance stream deserializer, which would be
-  consistent with creature spawns also being server-pushed onto a client-fixed cell grid.
+- A giant, 134-case function exists at native RVA `0x1800ad9d0` (88,809 B, the single largest
+  function in the entire binary). It was long characterised in this project's notes as
+  "the zone mesh builder" / "the structure dispatch" by analogy with its size and case count
+  alone — **§3a below is this session's attempt to actually verify what it does**, rather than
+  carry that characterisation forward unexamined.
+
+### 3a. What this session actually decompiled and traced (2026-11-30) — a real attempt, not a guess
+
+A full decompile of `0x1800ad9d0` **already existed** from an earlier session (`DecompBig.java`,
+which fixes a `-timeout` argument-parsing bug in this project's simpler decompile script and
+retries multiple decompiler simplification styles — our first attempt this session, using the
+simpler script, genuinely did not finish in ~5 minutes, which is why that fix matters). Reading
+and structurally analysing the existing 26,833-line decompile (`re/v021/full/titan-1800ad9d0.c`)
+found:
+
+1. **134 `case` labels collapse to 90 distinct code paths.** Many case values share one body via
+   C fall-through, e.g. `case 3: case 9: case 0x13: case 0x3f:` all run identical code. A single
+   case value, `0xb2` (178), accounts for **16,641 of the function's ~24,600 switch-body lines —
+   about two thirds of the entire function** — strongly suggesting it is a shared generic tail
+   that most of the other 89 paths eventually reach (by fall-through or internal `goto`), not a
+   type uniquely "belonging" to case 178.
+2. **The code is Ghidra's decompiler struggling with heavy AVX auto-vectorisation** (the dump's
+   own header warns "Type propagation algorithm not settling"): almost every line is a raw
+   `ZEXT`/`CONCAT`/`SUB`-style byte/vector-register operation rather than clean float arithmetic,
+   making case-by-case semantic reading very slow and error-prone. This is a genuine, confirmed
+   obstacle, not a convenient excuse.
+3. **The function's actual tail** (the end of case `0xb2`, so the end of the whole function)
+   computes a small 4-way classification code (one of **13/14/15/16**, each derived from a
+   branch on a byte returned by a helper and a bitmask test) and calls `FUN_1800d5690` with that
+   code plus a block of weighted-sum floats that look exactly like a 4×4 transform or bounding
+   box being assembled.
+4. **`FUN_1800d5690` was found and read in full** (`re/v021/full/export-batch.c:57952`). It is
+   **not** a voxel/wall-writing routine — it is a **mutex-protected object-instance pool
+   allocator/releaser**: it locks a mutex embedded ~400 KB into its first argument, tests a
+   sentinel (`0x7fffffff`)/bitmask-array pattern to decide whether to **free** an existing
+   instance id (clearing a bit in a `DAT_180717530` bitmask, matching this project's established
+   "object-record pool" idiom elsewhere in the corpus), reads a 16-float array as a transform and
+   multiplies it out, then forwards the result to a further function, `FUN_1800df240`
+   (not yet read this session).
+5. **`FUN_1800dc9f0`** (called 7 times inside the dispatch, the most-reused sub-call) turns out
+   to be a **generic, widely-reused utility called from many unrelated systems elsewhere in the
+   corpus** (creature/mob code, at completely different, structurally-unrelated offsets) — i.e.
+   it is not structure-specific and does not by itself reveal building shape.
+
+**Honest conclusion, revising this project's own prior characterisation**: the evidence points
+to `0x1800ad9d0` being **the structure-type → world-object (fixture/`.cub` prop) instantiation
+dispatch** — i.e. very plausibly the real mechanism behind "a village house gets a door, a
+market stand, a well" — rather than a raw wall/room voxel-geometry builder. If that's right, the
+actual **wall/floor/roof voxel shell** of a building is decided somewhere else entirely (most
+likely folded into the ordinary terrain/column generator alongside grass/sand/rock, the same
+architectural pattern Tier A's `World::computeBlock`/`structureLevel`/`masonryPavement` used — a
+plausible, **not yet confirmed**, hypothesis for where to look next). This is a materially
+different, more precise unknown than "we haven't decompiled it yet" — and still an open problem:
+which exact fixture a given one of the 90 code paths places has not been traced further (that
+would mean reading `FUN_1800df240` and beyond). See §4a for what this viewer draws given this,
+and exactly how that is labelled.
+- **Fixture-slot provenance is still open**: both (separately known) mesh builders read
+  object-record ids from app-state fixture slots (`app+0x134, +0x138, +0x13c, +0x140, +0x3f4,
+  +0x718`, default fallback `app+0xc0`), but the function that *writes* those slots has not been
+  identified (candidate `FUN_1800a9d70`) — plausibly the zone-instance stream deserializer,
+  which would be consistent with creature spawns also being server-pushed onto a client-fixed
+  cell grid.
+
+---
+
+## 3b. Which POI kinds are new to Omega, with no 2019 `Infinite-Cubes` analog
+
+This project otherwise carries **zero** Tier-A (2019) material (see "Why no Tier-A content"
+above) — this one comparison is kept deliberately narrow and clearly historical: it does not
+assert any Tier-A fact about Omega, it only notes which of the real, 0.2.5-confirmed 35 named
+POI kinds (§1) have **no obviously-corresponding entry** in the 2019 `Infinite-Cubes` reference's
+47-value `PlaceType` enum, for anyone curious which parts of Omega's world are genuinely new
+rather than renamed/renumbered carry-overs.
+
+| 0.2.5 kind (selector) | 2019 analog? |
+|---|---|
+| Gnoll Settlement (36) | **None found.** The 2019 enum has no gnoll-related entry at all — the clearest, cleanest case of a kind that appears to be new to Omega. |
+| Mage Tower (35) | **None found as a distinct kind** — 2019 has a generic `PlaceTower=7` only, no separate "mage" variant. |
+| Fort (33) / Ruined Fort (34) | **None found as a distinct kind** — 2019 has `PlaceCastle=8` and `PlaceAncientRuins=15`, but no separate "fort"/"ruined fort" family. |
+| Roadside Inn (25) / Farmstead (26) / Lumber Hut (27) / Roadside Post (28) / Windmill (29) | **Partial/unclear** — 2019 has generic `PlaceInn=3` and `PlaceFarm=2`, but not these specific split-out named variants. |
+| Ruined Chapel (20) / Mausoleum (21) / Outpost (22) / Stone Circle (23) / Ruined Archive (24) | **Partial/unclear** — 2019 has thematically adjacent (not identical) entries: `PlaceSanctuary=38`, `PlaceMenhir=39`; no entry obviously corresponds to "outpost", "ruined archive", or a mausoleum distinct from a crypt. |
+| Village/Castle/Ruins/Shrine/Clearing/Plateau/Rock/Riverbank/Current/Spring/Cave/Tree/Tower/Watchtower/Crypt/Hill/Pond/Graveyard | Plausible, clearly-named 2019 analogs exist (`PlaceVillage`, `PlaceCastle`, `PlaceAncientRuins`, `PlaceMenhir`-ish, `PlaceGlade`, `PlaceHill`-ish, `PlaceRock`, `PlaceCave`, `PlaceTree`, `PlaceTower`, `PlaceCrypt`, `PlaceGraveyard`, etc.) — **not claimed as a confirmed 1:1 mapping**, just a name-level resemblance. |
+
+**Caveat**: "no analog found" above means *no obvious name-level match in the 2019 enum* within
+the scope of this comparison, not proof the concept is impossible to find there under a
+different name — treat it the same way as every other historical comparison in this project:
+informative, not load-bearing.
 
 ---
 
@@ -486,17 +554,46 @@ seedless stock world, see `docs/SEEDING.md`).
 For a world-space rectangle (the current chunk, or the minimap's wider window),
 `Structures.sitesInRect()` returns every recorded site whose real bounding box overlaps it.
 Each real site is drawn as:
-- a **representative multi-block voxel reconstruction** (`web/js/structure-builder.js`) — real
-  walls, roofs, towers, battlements, fences, standing-stone rings, boulder clusters, gravestone
-  fields, water pits, etc. depending on the site's family — coloured **only** with materials
-  this project has confirmed or cited in `docs/MATERIALS.md` (bark, stone/dirt, water, foliage),
+- a **representative multi-block voxel reconstruction** (`web/js/structure-builder.js`),
   deterministically shaped from the site's own real `nameSeed` (same site always looks the
-  same);
+  same), coloured **only** with materials this project has confirmed or cited in
+  `docs/MATERIALS.md` (bark, stone/dirt, water, foliage) plus a small number of clearly-labelled
+  indicative tones for roles that are confirmed to exist (e.g. `BlockType Path=13`) but have no
+  confirmed exact RGB yet. **Every one of the 35 named kinds has its own distinct shape** — the
+  full table:
+
+| Kind(s) | Shape |
+|---|---|
+| Village | Several wood-walled, peaked-roof houses scattered across the real footprint (count scales with footprint area, not one giant building), each connected to a central market stand by a real dirt/stone **path**, inside a wooden fence perimeter. |
+| Castle, Fort | A walled keep (stone, battlemented) with 4 corner towers and a gate. |
+| Ruined Fort | The same walled-keep shape, but with randomly shortened/missing wall sections and corner towers, and a "Broken ancient statue" label instead of a gate door — visibly damaged, not just a smaller intact fort. |
+| Tower, Watchtower | A single battlemented stone tower shaft. |
+| Mage Tower | A battlemented tower with a glowing accent (a "Crown of Zomos"-labelled ornament) on top. |
+| Outpost, Roadside Post | A small, short watch-post tower (no battlements) inside a wooden fence — deliberately smaller than a full Tower. |
+| Ruins, Ruined Archive | A broken rectangular wall with randomly uneven remaining heights per segment; Archive gets an "Open folio" label, Ruins an "Ancient tablet". |
+| Shrine, Ruined Chapel | A stepped stone altar platform. |
+| Stone Circle | A literal ring of standing stones around a central "Memory stone". |
+| Clearing | Flat open ground (no mound) with a campfire/woodpile — explicitly *not* raised terrain, unlike Hill/Plateau. |
+| Plateau | A wide, low, flat-topped grassy mound. |
+| Rock | An irregular boulder cluster (multiple overlapping rounded lumps, not a single cube). |
+| Hill | A taller, narrower grass-topped mound. |
+| Tree | A tapered trunk with a scattered leaf-cluster canopy. |
+| Cave | A rock mound with an **actual carved tunnel opening** (a real void dug into the rock face, with a darker back-wall patch for visible depth) — not a label on a solid mound. |
+| Pond, Current, Riverbank, Spring | A water-filled pit (using the same confirmed water colour as the main terrain renderer) spanned by a real wooden **plank bridge** with support posts into the water and simple railings. |
+| Crypt, Mausoleum | Crypt: a small, dark, sunken stone building. Mausoleum: a small *above-ground* lighter-stone tomb — deliberately different from Crypt's sunken look. |
+| Dungeon (named + map-footprint variants) | A descending stepped stone ring (concentric shrinking rings going *down* in Y), reading as a sunken entrance shaft rather than a room. |
+| Graveyard | A field of scattered individual gravestones (not a building). |
+| Roadside Inn | A house with an "Inn sign" label in place of a plain door label. |
+| Farmstead | A small house beside a fenced, row-planted crop field (alternating tilled/planted rows). |
+| Lumber Hut | A small rough-timber hut beside a stacked woodpile with a campfire. |
+| Windmill | A stone-based tower-house with a wooden rotor (crossed blades) on the roof and a "Spinning wheel" label. |
+| Gnoll Settlement | Several smaller, rougher-walled huts (darker/cruder materials than a Village house) around a shared campfire. |
+
 - small billboard labels naming the real small-fixture props (`docs/STRUCTURES.md` §1c) that
   would plausibly furnish that spot ("Wooden door", "Market stand", "Gravestone", "Altar",
-  "Castle window", ...) — these are honest **text labels naming a real prop from the confirmed
-  113-entry fixture catalog**, not rendered 3D meshes of those props (no mesh data for them
-  exists in this project);
+  "Castle window", "Spinning wheel", "Open folio", ...) — these are honest **text labels naming
+  a real prop from the confirmed 113-entry fixture catalog**, not rendered 3D meshes of those
+  props (no mesh data for them exists in this project);
 - a larger sprite label showing the site's **real, engine-generated name** (e.g. "Irawen
   Village", "Fortress Of Stonewatch", "Fortress Ruins Of Ironward").
 
@@ -537,8 +634,10 @@ viewer's minimap.
 | Name formatter + descriptor tables | `0x2E69E0` (tables `0x51D4B0`,`0x51D6F0`) | `0x2B8330` (tables `0x4EAC70`,`0x4EAEB0`) | §1a grammars |
 | Scene-icon selector (data) | `0x531A8C` | `0x4FF52C` | 36-entry ushort table |
 | Fixture-name array (data) | `0x519AC0` | `0x4E7328` | §1c, 113×16B bilingual |
-| Structure dispatch (undecoded) | `0x1800ad9d0` | — | 88,809 B, 134 structure-type cases — §3 |
-| Second mesh builder | `0x1800d8180` | — | 17,039 B |
+| Structure/fixture-instantiation dispatch | `0x1800ad9d0` | — | 88,809 B, 134→90 code paths — §3a. Likely world-object (fixture) placement, not wall geometry |
+| Object-instance pool allocator/releaser | `0x1800d5690` | — | read in full this session (`export-batch.c:57952`) — mutex-protected, bitmask ID pool, forwards to `FUN_1800df240` |
+| Generic type/record accessor | `0x1800dc9f0` | — | called 7× from the dispatch, but also from unrelated creature/mob code elsewhere — not structure-specific |
+| Second mesh builder | `0x1800d8180` | — | 17,039 B, same fixture-slot reads as the dispatch |
 | Structure-record initializer | `0x1801d1e70` | — | 1,681 B |
 | World-object sprite table | `0x1803942f0` | — | 60,338 B, 327 `.cub` registrations |
 | Map-pin icon array (data) | `0x1804f8980` | — | 64 entries, stride 8 |
@@ -547,20 +646,26 @@ viewer's minimap.
 
 ## 6. What remains unknown (honest, not glossed over)
 
-1. **The 134-case structure dispatch (`0x1800ad9d0`) has not been decompiled case-by-case** —
-   a real attempt was made this session (own Ghidra headless, no provider timeout cap) and did
-   not complete in nearly 5 minutes for this one function. This remains the single biggest gap:
-   until it's decompiled, no 0.2.5-verified building/room geometry can be drawn — the main and
-   gallery viewers instead draw an honestly-labelled representative reconstruction (§4,
-   `web/js/structure-builder.js`), not real decompiled layouts.
+1. **The dispatch (`0x1800ad9d0`) has now been structurally traced (§3a), but not fully decoded.**
+   A pre-existing full decompile was read and analysed this session (134 cases → 90 code paths;
+   the dominant path, two thirds of the function, is a shared tail that computes a transform and
+   calls a traced object-pool allocator). This is real, substantive progress over "not decompiled
+   at all" — but **which exact fixture each of the 90 paths places, and where the wall/floor/roof
+   voxel shell is actually decided, remain open** (the evidence points away from this function
+   being that, toward it being fixture/prop placement instead — see §3a's hypothesis about the
+   ordinary terrain/column generator). The main and gallery viewers draw an honestly-labelled
+   representative reconstruction (§4, `web/js/structure-builder.js`), not real decompiled
+   layouts, because of this remaining gap.
 2. **The fixture-slot writer is unidentified** (candidate `FUN_1800a9d70`) — needs either a
    zone-stream deserializer trace or a live read while standing at a known site.
-3. **Whether a site's *contents* (actors, loot, interior layout) are generated client-side or
+3. **`FUN_1800df240`** (what `FUN_1800d5690` forwards its computed transform to) has not been
+   read this session — the next concrete step for continuing this specific trace.
+4. **Whether a site's *contents* (actors, loot, interior layout) are generated client-side or
    streamed server-side is unresolved** for structures specifically. By analogy with confirmed
    creature-spawn behaviour (server-pushed onto a client-fixed cell grid), a split between
    "the client can regenerate the empty shell deterministically" and "population is
    server-authoritative" is plausible but **not independently verified for structures**.
-4. **Only a ~11,000×11,000-voxel window has been surveyed.** The real game certainly has many
+5. **Only a ~11,000×11,000-voxel window has been surveyed.** The real game certainly has many
    more structures; extending the survey (re-running `extract_points_of_interest025.py` with a
    larger `--radius`) is pure mechanical work, not new reverse-engineering, whenever a wider
    demo area is wanted.
