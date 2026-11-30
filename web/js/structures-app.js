@@ -243,8 +243,35 @@
     let vox = null; // [{x,y,z,c}]
     const family = S.familyOf(selector);
     if (selector === 1 && WD && P && OW) {
-      // A village is a whole settlement, never a single house. Search the
-      // actual place lattice, then emit all native-decision cells in that lot.
+      // A village is a whole settlement, never a single house. First source:
+      // the REAL 0.2.5 voxel store captured from the live DLL's own offline
+      // section generation (FUN_1804d3ab0 chain, tests/voxel_columns025.py):
+      // every building voxel verbatim, structures already inside.
+      let emitted = false;
+      if (window.VILLAGE_VOXELS && window.VILLAGE_VOXELS.count) {
+        const vv = window.VILLAGE_VOXELS;
+        const bin = atob(vv.data);
+        const dv = new DataView(new ArrayBuffer(9)); // <hhhBBB = 9 bytes: dx,dz,height,r,g,b
+        const rows = [];
+        let minY = Infinity, maxY = -Infinity;
+        for (let off = 0; off + 9 <= bin.length; off += 9) {
+          for (let i = 0; i < 9; i++) dv.setUint8(i, bin.charCodeAt(off + i));
+          const x = dv.getInt16(0, true), z = dv.getInt16(2, true), wy = dv.getInt16(4, true);
+          if (wy < minY) minY = wy;
+          if (wy > maxY) maxY = wy;
+          rows.push({ x, y: wy, z, c: [dv.getUint8(6), dv.getUint8(7), dv.getUint8(8)] });
+        }
+        if (rows.length) {
+          for (const r of rows) r.y -= minY; // floor at the capture's lowest block
+          vox = rows;
+          footprintLabel = `REAL 0.2.5 voxel store · FUN_1804d3ab0 offline gen · ${rows.length.toLocaleString()} voxels · height ${maxY - minY}`;
+          name = "Village (real captured voxel store)";
+          emitted = true;
+        }
+      }
+      if (!emitted) {
+      // Second source: the ported place-lattice scan, emitting all
+      // native-decision cells in that lot.
       // Place (0,0) is the special starter house, so it is not a village.
       let village = null;
       outer: for (let radius = 1; radius <= 40 && !village; radius++) {
@@ -281,9 +308,10 @@
         }
         if (rows.length) {
           vox = rows;
-          footprintLabel = `village lot ${placeX},${placeY} · 128×128 cells · ${rows.length.toLocaleString()} voxels`;
+          footprintLabel = `village lot ${placeX},${placeY} · 128×128 cells · ${rows.length.toLocaleString()} voxels (ported lattice scan)`;
           name = `Village at ${placeX}, ${placeY}`;
         }
+      }
       }
     }
     if (!vox && selector === 14 && SC) {
