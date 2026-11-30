@@ -45,24 +45,33 @@ remaining 5 unresolved functions (`orchestrator`, `classaccum`, `combineweightma
 world-map `voxelcolors` path, `spawnpass`) are not on the critical path for the terrain/
 structure pipeline implemented in `web/js/` and are left as follow-ups.
 
-## 3. Hash primitive numerics — verified against hand-written C references (NEW this pass)
+## 3. Structure system — rebuilt from Tier-A ports to 0.2.5-verified data (2026-11-30, this pass)
 
-Both structure-system hash primitives in `web/js/structures.js` were checked bit-for-bit
-against a Python/`ctypes` C-semantics reference (32-bit signed overflow, exact operation
-order) before being trusted:
+The structure/POI overlay previously ported the 2019 `Infinite-Cubes` ("Tier A") decompile's
+`World::locationType`/`World::mortalRealm`/`World::isLargePlace`/`World::placeCenter` formulas
+and `StructureBuilder`/`LandmarkBuilder` procedural geometry (`generateTower`, `generateHouse`,
+`generateOak`). None of that was ever confirmed to match Omega 0.2.5's own binary. It has been
+**entirely removed** — `web/js/structures.js` no longer contains a single line sourced from
+Tier A. It was replaced with:
 
-- `random(x, y)` (libnoise `IntValueNoise2D`, `World.h:45-50`): an early JS draft had an
-  **operator-precedence bug** (`n*n + 60493` instead of `(n*n)*60493`) that silently
-  produced wrong outputs for every test case except `(0,0)`. Caught by testing 6 sample
-  `(x,y)` pairs against the Python reference; fixed by computing each 32-bit truncating
-  multiply with an explicit `Math.imul` call per operation, matching C's evaluation order
-  exactly. **Re-verified matching after the fix.**
-- `hash(x)` (xorshift 13/17/5, `Noise.h:44-51`): matched the reference on the first try
-  (6 sample inputs, including realistic `realm+salt` values).
+- **The real 37-selector native POI catalog** (`PointOfInterestKinds025.json`), read live from
+  both the AVX2 and baseline 0.2.5 binaries and asserted to agree
+  (`extract_points_of_interest025.py:206-208`) before being trusted.
+- **267 real site records** (`PointOfInterestSites025.json`, `seed: null` stock rows), produced
+  by literally calling the live terrain generator (RVA `0x22F120`) and name formatter
+  (RVA `0x2E69E0`) through `ctypes` and decoding their real output — not reverse-engineered
+  math applied blindly, the actual binary's own answer for a real 11,000×11,000-voxel window.
+- **The exact `mix()`/footprint-projection math** (RVA `0x4A3A75`..`0x4A3F2B`), independently
+  re-implemented in both Python (`extract_points_of_interest025.py`) and C#
+  (`WollayEmu.Game/PointOfInterest025.cs`) and cross-checked for agreement.
 
-This is a concrete example of why "revalidate everything" matters even for ported code
-that looks correct — the bug would have silently produced wrong building styles/colours/
-radii for every structure in the viewer.
+See `docs/STRUCTURES.md` for the full catalog and `docs/SEEDING.md` §2 for the seeding model.
+This is a strictly stronger validation posture than the old hash-primitive unit-test approach
+it replaces: rather than verifying a *ported formula* numerically matches a hand-written
+reference, the new data **is** the live binary's own output, with no porting step in between
+for the kind/name/footprint facts (only the small, independently-cross-checked `mix()`
+avalanche is "ported" code, and it isn't even on the live render path — see
+`web/js/structures.js`'s file header).
 
 ## 4. Terrain height-field sanity scan (NEW this pass)
 
@@ -75,18 +84,27 @@ real noise fields are not required to place land at the coordinate origin.
 
 ## 5. Visual verification (this pass)
 
-- Chunk `(0, 0)`: the viewer places exactly one structure, a **House** — matching Tier A's
-  explicit special case `if (x==0 && y==0) return PlaceHouse;` in *both*
-  `World::isLargePlace`'s caller path and `World::locationType`, for the world origin.
-- Chunk `(-6, -4)`: a **Tower** renders as a grey cylindrical shaft with a dark red
-  conical roof — real `hash(realm+9063)`-seeded roof flag, real `hash(realm+98133)%13+20`
-  radius, real `hash(realm+708)`-seeded colour.
-- Wireframe/rotate/grid/structures/light toolbar buttons all independently verified live.
+- The viewer's default/home view (world-voxel `(2147485305, 2147486482)`, the real surveyed
+  "Irawen Village" vicinity) renders three real recorded sites in one chunk: **Irawen Village**
+  (352×352 voxels), **Fortress Of Stonewatch** (272×272, Castle), **Fortress Ruins Of Ironward**
+  (112×112, Ruined Fort) — real names, real footprints, real positions, confirmed live in the
+  browser (minimap shows a sparse, non-uniform, family-coloured scatter with no structures over
+  open ocean, a direct fix of the previous dense fabricated per-chunk lattice).
+- Navigating far from the surveyed window (e.g. chunk `(0, 0)`, open ocean) correctly shows
+  **zero** structures and the honest "no recorded site here" message — confirmed live, no
+  fabricated content appears outside the real survey data.
+- "Irawen Village"'s name is an independent cross-validation: it matches the same village name
+  recorded in an earlier, unrelated gameplay-observation session (`.opencode-findings/`
+  `025-custom-mob-spawning.png` / `SettlementSites025.cs`), despite this session's data coming
+  from directly calling the generator+namer functions rather than from playing the game.
+- Wireframe/rotate/grid/structures/light toolbar buttons all independently re-verified live
+  after the rewrite.
 
 ## 6. Known unverified items (carried forward honestly, not silently dropped)
 
 See the "known gaps" / "what remains unknown" sections at the end of
 `docs/SEEDING.md`, `docs/TERRAIN_PIPELINE.md`, `docs/STRUCTURES.md`, and `docs/BIOMES.md`.
-In short: the land-colour gradient, the Omega-native 134-case structure dispatch
-internals, and the cross-generation biome mismatch between the Tier A structure overlay
-and the Tier B terrain are all explicitly flagged rather than glossed over.
+In short: the land-colour gradient, the Omega-native 134-case structure dispatch internals
+(so no voxel-accurate building geometry can be drawn yet, only real-footprint markers), and
+the fact that only an ~11,000-voxel window has been surveyed for structures, are all
+explicitly flagged rather than glossed over.

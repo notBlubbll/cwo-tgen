@@ -51,58 +51,42 @@ only `SALT` varies per decision (tile class, feature type, zone spawn draw, etc)
 
 ---
 
-## 2. Structures & buildings (2019 Tier-A reference, `Infinite-Cubes`)
+## 2. Structures & points of interest (0.2.5-verified, `web/js/structures.js`)
 
-The structure/building system (ground-truth cited in `docs/STRUCTURES.md`) uses **two
-completely separate, simpler hash primitives**, both ported verbatim into
-`web/js/structures.js` and numerically verified against a hand-computed C reference
-(2026-11-30):
+The structure/POI system (full catalog in `docs/STRUCTURES.md`) is also 100% deterministic
+from world position, but the mechanism is Omega's own, not a ported formula:
 
-### 2a. `random(x, y)` — libnoise `IntValueNoise2D`, `World.h:45-50`
-```cpp
-static inline unsigned int random(int x, int y) {
-    int n = x + y * 57;
-    n = (n << 13) ^ n;
-    return 100000 - ((n * (n * n * 60493 + 19990303) + 1376312589) & 0x7fffffff) / 21474;
+### 2a. `mix(value)` — the native map-builder's uint32 avalanche
+
+```js
+function mix(value) {
+  value = value >>> 0;
+  value = Math.imul(value ^ (value >>> 13), 0x4bf19f61) >>> 0;
+  return (value ^ (value >>> 16)) >>> 0;
 }
 ```
-Two plain integers in, **no seed parameter anywhere in the signature or any caller found
-in this pass**. Used for: `isLargePlace`, `isLargePlaceAlways`, `placeCenter`,
-`locationType` (which `PlaceType` spawns in a 1024-block cell), `mortalRealm`.
+Confirmed byte-identical between `CWO/tools/extract_points_of_interest025.py` (Python) and
+`WollayEmu.Game/PointOfInterest025.cs` (C#) — both independently re-implement the native map
+builder at RVA `0x4A3A75`..`0x4A3F2B`. Given a tile's cell coordinates, kind and sub-id, it
+derives the exact uint32 name seed the real game uses to pick a name out of that kind's
+grammar bank (`docs/STRUCTURES.md` §1a/§2). No seed parameter, no session RNG.
 
-### 2b. `hash(x)` — xorshift(13,17,5), `Noise.h:44-51`
-```cpp
-inline unsigned int hash(unsigned int x) {
-    unsigned int a = x;
-    a ^= a << 13; a ^= a >> 17; a ^= a << 5;
-    return a;
-}
-```
-One integer in. Used for every **per-realm building variant roll**: `hash(realm + SALT)`
-picks house style, battlements, roof, tower radius, and every colour channel — see
-`docs/STRUCTURES.md` §2 for the full salt table (12003, 9063, 8983, 80981, 3413, 98133,
-3434, 708, 5323, 123, 223, ...).
+### 2b. Where the "kind"/"sub-id" bytes themselves come from
 
-### 2c. Where `rand()`/`srand()` fits in (LandmarkBuilder/StructureBuilder geometry)
-The actual voxel-drawing recipes (trees, branch counts, leaf clumps, brick jitter) call
-the classic CRT `rand()`. This is made reproducible by **re-seeding `srand()` from a
-position hash immediately before drawing**, confirmed at many call sites, e.g.:
-```cpp
-// Zone.cpp:1715
-srand(fastRandomInline(placeX + 0x20d2d, placeY));
-// Missions.cpp:1144
-srand(random(placeX + 39441, placeY));
-```
-So even the "random-looking" tree branch angles and leaf clump counts are 100%
-reproducible per world position — `srand()` is always re-armed from `random()`/
-`fastRandomInline()` (itself position-only) right before the recipe runs.
+Those two bytes are written by the terrain generator itself (RVA `0x22F120`) as part of its
+normal per-tile output — i.e. **whether a given tile is a POI, and which kind, is decided by
+the same deterministic, position-only noise pipeline that decides terrain height and biome**
+(`docs/TERRAIN_PIPELINE.md`). This project has not decompiled that internal kind-assignment
+logic far enough to reproduce it from scratch (see `docs/STRUCTURES.md` §3/§6) — which is why
+`web/js/structures.js` ships a **real recorded survey** of 267 site witnesses rather than a
+live from-scratch generator (`docs/STRUCTURES.md` §4).
 
-### 2d. Net result
-**Structure type, variant (house style/tower radius/colours/battlements/roof), and
-procedural geometry are all fully deterministic functions of world position alone** — no
-world seed, no session RNG, no save-file state consulted anywhere in the files read for
-this project. The same place-cell always produces the exact same building in the exact
-same style forever, exactly as verified end-to-end by `web/js/structures.js`'s port.
+### 2c. Net result
+Every recorded site's kind, exact footprint and generated name are **fully deterministic
+functions of world position alone** — re-running the exact same cell through the exact same
+binary reproduces byte-identical output, confirmed by the AVX2/baseline cross-check in
+`extract_points_of_interest025.py`. What's still open is *reproducing the kind-assignment step
+itself* outside the surveyed window (§6 above), not whether it is deterministic.
 
 ---
 
@@ -111,25 +95,23 @@ same style forever, exactly as verified end-to-end by `web/js/structures.js`'s p
 | | Creatures (`cwo-cgen`) | Terrain (`cwo-tgen`) | Structures (`cwo-tgen`) |
 |---|---|---|---|
 | Seed parameter | explicit `body_seed`/`detail_seed` (u32 each) | **world position** (no parameter) | **world position** (no parameter) |
-| Core hash | `(x>>16^x^0x3d)*9; (h>>4^h)*0x27d4eb2d; ...` | `coord*0x165667b1+coord*0x27d4eb2f+SALT` avalanche | libnoise `random(x,y)` **and** xorshift `hash(x)` (two separate primitives) |
-| Reproducible? | Yes — same seed pair ⇒ same creature | Yes — same (x,z) ⇒ same height/biome/colour | Yes — same place-cell ⇒ same type/style/geometry |
+| Core hash | `(x>>16^x^0x3d)*9; (h>>4^h)*0x27d4eb2d; ...` | `coord*0x165667b1+coord*0x27d4eb2f+SALT` avalanche | the same `mix()` avalanche, keyed on cell/kind/sub-id (§2a) |
+| Reproducible? | Yes — same seed pair ⇒ same creature | Yes — same (x,z) ⇒ same height/biome/colour | Yes — same tile ⇒ same kind/footprint/name |
 | "Reroll" UI | Body/Detail seed steppers | Chunk X/Z steppers | (same steppers — structures move with the chunk) |
 
 ---
 
 ## 4. Known gaps (honesty section)
 
-1. **Tier A (2019 structures) and Tier B (Omega 0.2.5 terrain) are not a unified pipeline
-   in this viewer.** `cwo-tgen` overlays Tier A's exact `locationType`/`mortalRealm`
-   placement math on top of Tier B's exact terrain height/colour math because the two are
-   the best-documented ground truth available for each half of the problem — but they come
-   from different Cube World code lineages, so a "forest" place-type can legitimately land
-   on an "ocean" terrain tile in this viewer (and does — see the chunk (50,-30) example in
-   `docs/VALIDATION.md`). This is flagged in the UI (`biomeGuess` in `structures.js`) and is
-   not a bug in either formula individually.
+1. **Structures are a real recorded survey, not a from-scratch generator.** This viewer ships
+   267 real site witnesses captured by calling the live binary directly (`docs/STRUCTURES.md`
+   §4); outside that ~11,000-voxel window it correctly shows nothing, because the internal
+   terrain-generator logic that assigns a tile's POI kind has not been decompiled far enough to
+   reproduce from scratch (`docs/STRUCTURES.md` §3/§6).
 2. **Land voxel colour gradient** (sand→grass→rock→snow banding) in Omega's own binary is
    still not fully decoded — `web/js/tgen.js`'s `landCol` is the same tuned placeholder used
    by the prior validated `voxelworld.html` explorer, not a byte-verified palette.
-3. **Omega's own 0.2.5 structure-dispatch internals** (`FUN_1800ad9d0`, 134 cases) have not
-   been decompiled case-by-case against the Tier A `BuildingType` enum — see
-   `docs/STRUCTURES.md` §5-6 for the exact RVAs known today.
+3. **Omega's own 0.2.5 structure-dispatch internals** (`0x1800ad9d0`, 134 cases) have not
+   been decompiled case-by-case — see `docs/STRUCTURES.md` §5-6 for the exact RVAs known
+   today. Until that's done, no voxel-accurate building/room geometry can be rendered, only
+   real-footprint markers.

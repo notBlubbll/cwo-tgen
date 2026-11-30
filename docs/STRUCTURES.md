@@ -1,211 +1,535 @@
-# Structures & Buildings — Full Catalog
+# Structures & Points of Interest — Full Catalog (0.2.5-verified, 2026-11-30)
 
-Two ground-truth tiers, kept explicitly separate (see `docs/SEEDING.md` §4 for why they
-aren't a unified pipeline in this viewer):
+## Why no Tier-A content
 
-- **Tier A** — the 2019 Steam-release decompile (`CWO-BUILD/Infinite-Cubes/release/`,
-  repo `coremaze/Infinite-Cubes`). Classic Cube World, not Omega, but the richest directly
-  readable C++ source for the structure system (names, enums, hash formulas). `cwo-tgen`'s
-  `web/js/structures.js` is a literal, cited port of this tier.
-- **Tier B** — the 0.2.5 Omega `cubeworld-avx2.dll` (our binary ground truth throughout
-  this project family). Gives real RVAs and the native POI/map-icon vocabulary, but the
-  actual room/BSP-assembly code has not been decompiled case-by-case against Tier A yet.
+Earlier drafts of this document (and of `web/js/structures.js`) ported the 2019 Steam-era
+`Infinite-Cubes` decompile (`World::locationType`, `World::mortalRealm`, `World::placeCenter`,
+`BuildingTypes.cpp`'s `hash(realm+salt)` variant rolls, `StructureBuilder`/`LandmarkBuilder`
+procedural geometry). That source is **classic Cube World, not Omega** — a different game
+build, years earlier, by the same author. It was a reasonable starting point when nothing
+better was available, but **none of its concrete formulas, salts, enum values or geometry
+recipes were ever confirmed to match Omega 0.2.5's own binary**. Carrying it forward as if it
+described Omega would misrepresent a plausible analogy as verified fact.
 
-## 1. Every structure/building type the game can spawn
-
-### 1a. `BuildingType` — 100 values (`WorldIds.h:36-138`)
-Grouped by theme (full enum names in the source):
-- **Vegetation "buildings"** (trees ARE `BuildingType` values): Oak, Evergreen, Birch,
-  JungleTree, Palm, OakPlaza, PalmPlaza, GreatOak, Stump, FallenTrunk, TreasureTrunk.
-- **Natural landmarks**: Boulder, Hill, Rock, TallRock, RockLorePavilion, RockTreasure, Cave.
-- **Treasure sites**: TreasurePavilion, GroundTreasureSite, UnderwaterTreasureSite,
-  BuriedTreasureChamber, FloatingIslandTreasurePavilion, SandstoneTreasureChamber.
-- **Village/house**: HouseRoom, HouseUpperRoom, HouseEntrance, HousePavilion, HouseCourtyard.
-- **Farm fields**: PumpkinField, SunflowerField, BeanField, WheatField, CornField,
-  PineappleField, KaleField.
-- **Undead/crypt/graveyard**: Graveyard, CryptRoom, CryptEntrance, LoreCrypt,
-  CryptUpperRoom, CatacombsEntrance.
-- **Dungeon fortification**: DungeonDomedHall, DungeonHall, DungeonHall42, DungeonTower,
-  Terrace.
-- **Castle**: CastleCell, CastleGate, CastleTower.
-- **Ruins/shrines/statues**: RuinedPavilion, RuinedFlatRoofPavilion, BirdStatuePavilion,
-  Tower, ShrineOfLife, Menhir, InscribedMenhir, CircleOfPowerSite, Altar, ManaWell,
-  ShrineOfFinesse, MourningStatuePavilion.
-- **Platforms/mana infra**: LakePlatform, RaisedPostPlatform, MountainPlatform, ManaPump,
-  ManaPipe, ManaPipeEndpoint.
-- **Shrine descent dungeons**: Sanctuary, RaisedSanctuary, ShrineEntrance,
-  ShrineDescent{10,20,30,40}.
-- **Mine dungeons**: MineEntrance, MineDescent{10,20,30,40}.
-- **Vault dungeons**: VaultEntrance, VaultDescent{10,20,30,40}.
-- **Sewer/grotto, old hut, guild hall**: SewerOrGrottoEntrance, OldHutRoom, OldHutChimney,
-  OldHutEntrance, GuildHall, GuildHallCentre.
-- **Misc**: FlightMasterSite, ClearedMonumentGround, PyramidEntrance, TempleEntrance,
-  ArenaTower, ArenaPodium, CampfireSite, CampEquipmentSite.
-
-### 1b. `BuildingKind` — 12 coarse families (`WorldIds.h:20-34`)
-`Unclassified, House, DungeonFortification, StonePavilion, Crypt, Castle,
-DungeonShaftEntrance, TimberMineEntrance, OldHut, GuildHall, TempleEntrance, Sandstone`.
-Mapping function: `World/BuildingTypes.cpp:575-642`.
-
-### 1c. `PlaceType` — 47 world-site/POI categories (`WorldIds.h:141-191`) — **ported in full**
-```
-None, House, Farm, Inn, Crypt, Village, Place6, Tower, Castle, Graveyard, Mountain,
-Place11, Cave, Lake, LavaLake, AncientRuins, CircleOfPower, ManaPump, Crater, Volcano,
-Tree, Rock, OldHut, Island, Arena, Forest, DarkForest, EnchantedForest, Canyon, Rocks,
-Plain, Hill, Grove, Glade, Camp, BanditCamp, Beach, Altar, Sanctuary, Menhir, Catacombs,
-Sewers, Mines, Shrine, Grotto, Pyramid, Temple, Vault
-```
-This is the complete, literal `PT` table in `web/js/structures.js`. "Village", "bandit
-camp", "catacombs", "sewers", "mines", "shrine", "grotto", "pyramid", "temple", "vault",
-"crypt", "ancient ruins" are all first-class spawnable site kinds here, not improvised
-names.
-
-### 1d. `PlotType` — village-interior role plots (`WorldIds.h:214-231`)
-`House, Inn, ItemShop, ArmorShop, WeaponShop, IdentifiersShop, Smithy, CarpentersShop,
-TailorsShop, FlightMaster, GuildHall, MarkerShrine, Field, MarkerCharacter, MarkerTreasure`.
-
-### 1e. Omega 0.2.5's own native POI vocabulary (Tier B, 36+ named families)
-Village/town, Castle/fortress, Camp/encampment, Ancient site/ruins, Shrine, Clearing,
-Plateau, Rock/boulder/monolith, Riverbank, Cave/cavern, Tree, Tower, Watchtower,
-Crypt/tomb/mausoleum, Hill, Pond, Ruined chapel, Outpost, Stone circle, Roadside inn,
-Farmstead, Lumber hut, Windmill, Dungeon/catacombs, Graveyard, Fort/stronghold, Mage
-tower, Gnoll settlement, plus a **72-name procedural crypt-name grammar**
-(`{ASH|BLACK|DARK|DUSK|GREY|HOLLOW|IVORY|LAST|MOURN|NIGHT|PALE|SILENT|VEIL}{CRYPT|HALL|
-REST|SEPULCHRE|TOMB|VAULT}`, native VA `0x180519213`). Same thematic catalog as Tier A,
-independently confirmed from the live binary's own strings/tables.
+This project's standing rule (see `cwo-cgen`'s equivalent methodology) is: **only render and
+document what is confirmed 1:1 against the live 0.2.5 binary.** Per that rule, every Tier-A
+formula has been removed from `web/js/structures.js` and from this document. Nothing below is
+sourced from `Infinite-Cubes`. Everything below is read directly out of
+`cubeworld-avx2.dll`/`cubeworld.dll` (0.2.5, image base `0x180000000`), or is live-extracted
+site data produced by literally calling the unmodified binary's own generator and name-
+formatter functions through `ctypes`.
 
 ---
 
-## 2. Variant selection: deterministic hash-from-position (see `docs/SEEDING.md`)
+## 1. The complete 37-selector native POI catalog
 
-Every style/colour/size choice is `hash(realm + SALT)` — `realm` comes from
-`World::mortalRealm(cellX, cellY, large)`, itself a pure function of place-cell
-coordinates. Design-intent comment, `World/BuildingTypes.cpp:9-13`:
-> *"A realm's buildings vary by hashes of the realm, hash(realm + salt), with a salt of
-> its own for each choice (battlements 12003, the roof 9063, the house style 8983, the
-> trim 80981, the band 3413, the tower radius 98133, and one per colour channel); the
-> salts only decorrelate the choices."*
+The 0.2.5 terrain generator writes one byte per 16-voxel tile recording which kind of
+point-of-interest (if any) that tile belongs to (`tile[21]`, a `PoiKind025` value 0-36). This
+table is read live out of both binaries' `.rdata` by `CWO/tools/extract_points_of_interest025.py`
+`tables()`, which **asserts the AVX2 and baseline backends agree** before the data is trusted
+(`extract_points_of_interest025.py:206-208`) — i.e. every row below is cross-checked against two
+independently compiled binaries, not read from a single build and hoped to be representative.
+Source: `CWO/WollayEmu.Game/Data/PointOfInterestKinds025.json`.
 
-| Choice | Formula | Source |
+"Sprite"/"Artwork" are the native HUD/map icon (`icon-*.cub`). "Placement-support status" is
+this project's honest summary of how much of a *playable* location each selector has been
+proven to have (map footprint only, vs. an actual surveyed/validated standing spot) — see
+`CWO/WollayEmu.Game/PointOfInterest025.cs` and the `025-native-poi-index-and-locations.md`
+finding for the underlying survey.
+
+| # | English names | German names | Sprite | Artwork | Placement-support status |
+|---|---|---|---|---|---|
+| 0 | *(none)* | *(none)* | — | — | absent |
+| 1 | VILLAGE, TOWN, SETTLEMENT | DORF, STADT, SIEDLUNG | 363 | `icon-village.cub` | matching furnishing marker or surveyed interior only |
+| 2 | CASTLE, FORTRESS, KEEP, CITADEL | BURG, FESTUNG, BERGFRIED, ZITADELLE | 364 | `icon-castle.cub` | map footprint; actor stand/membership unsupported |
+| 3 | *(none)* | *(none)* | — | — | generated unnamed terrain; no named map footprint or actor anchor |
+| 4 | CAMP, ENCAMPMENT, CAMP SITE | LAGER, LAGERPLATZ, RASTPLATZ | 135 | `icon-camp.cub` | map footprint; actor stand/membership unsupported |
+| 5 | RUINS, REMAINS, ANCIENT CITY, LOST TEMPLE | RUINEN, UEBERRESTE, ALTE STADT, VERLORENER TEMPEL | 365 | `icon-ancient-site.cub` | map footprint; actor stand/membership unsupported |
+| 6 | SHRINE, ANCIENT SHRINE, TEMPLE | SCHREIN, ALTER SCHREIN, TEMPEL | 366 | `icon-ancient-shrine.cub` | map footprint; actor stand/membership unsupported |
+| 7 | CLEARING, FOREST CLEARING, GLADE | LICHTUNG, WALDLICHTUNG, WALDWIESE | 367 | `icon-clearance.cub` | map footprint; actor stand/membership unsupported |
+| 8 | PLATEAU, HIGHLAND, HEIGHTS | PLATEAU, HOCHFLAECHE, HOEHE | 368 | `icon-plateau.cub` | map footprint; actor stand/membership unsupported |
+| 9 | ROCK, BOULDER, MONOLITH | FELSEN, FINDLING, MONOLITH | 369 | `icon-rock.cub` | map footprint; actor stand/membership unsupported |
+| 10 | RIVERBANK, RIVER SHORE, WATERSIDE | FLUSSUFER, UFER, WASSERRAND | 370 | `icon-riverbank.cub` | map footprint; actor stand/membership unsupported |
+| 11 | CURRENT, RAPIDS, DEEP CURRENT | STROEMUNG, SCHNELLE, TIEFENSTROEMUNG | 371 | `icon-current.cub` | map footprint; actor stand/membership unsupported |
+| 12 | SPRING, SOURCE, HEADWATER | QUELLE, FLUSSQUELLE, URSPRUNG | 372 | `icon-source.cub` | map footprint; actor stand/membership unsupported |
+| 13 | CAVE, CAVERN, GROTTO | HOEHLE, KAVERNE, GROTTE | 373 | `icon-cave.cub` | map footprint; actor stand/membership unsupported |
+| 14 | TREE, GREAT TREE, ANCIENT TREE | BAUM, GROSSER BAUM, URALTER BAUM | 374 | `icon-tree.cub` | map footprint; actor stand/membership unsupported |
+| 15 | TOWER, GREAT TOWER, HIGH TOWER | TURM, GROSSER TURM, HOCHTURM | 375 | `icon-tower.cub` | map footprint; actor stand/membership unsupported |
+| 16 | WATCHTOWER, LOOKOUT, GUARD TOWER | WACHTURM, AUSSICHTSTURM, WEHRTURM | 376 | `icon-watchtower.cub` | map footprint; actor stand/membership unsupported |
+| 17 | CRYPT, TOMB, MAUSOLEUM | GRUFT, GRABMAL, MAUSOLEUM | 377 | `icon-crypt.cub` | map footprint; actor stand/membership unsupported |
+| 18 | HILL, HEIGHT, MOUND | HUEGEL, ANHOEHE, ERHEBUNG | 378 | `icon-hill.cub` | map footprint; actor stand/membership unsupported |
+| 19 | POND, POOL, WATERHOLE | TEICH, TUEMPEL, WEIHER | 379 | `icon-pond.cub` | map footprint; actor stand/membership unsupported |
+| 20 | RUINED CHAPEL, OLD CHAPEL, SANCTUARY | VERFALLENE KAPELLE, ALTE KAPELLE, HEILIGTUM | 380 | `icon-ruined-chapel.cub` | map footprint; actor stand/membership unsupported |
+| 21 | MAUSOLEUM, TOMB, BURIAL HOUSE | MAUSOLEUM, GRABMAL, TOTENHAUS | 381 | `icon-mausoleum.cub` | map footprint; actor stand/membership unsupported |
+| 22 | OUTPOST, GUARD POST, BORDER POST | AUSSENPOSTEN, WACHTPOSTEN, GRENZPOSTEN | 382 | `icon-outpost.cub` | map footprint; actor stand/membership unsupported |
+| 23 | STONE CIRCLE, RING OF STONES, RITUAL CIRCLE | STEINKREIS, RING AUS STEINEN, RITUALKREIS | 383 | `icon-stone-circle.cub` | map footprint; actor stand/membership unsupported |
+| 24 | RUINED ARCHIVE, OLD ARCHIVE, HALL OF RECORDS | VERFALLENES ARCHIV, ALTES ARCHIV, HALLE DER CHRONIKEN | 384 | `icon-archive.cub` | map footprint; actor stand/membership unsupported |
+| 25 | ROADSIDE INN, INN, WAYHOUSE | STRASSENHERBERGE, GASTHAUS, WEGHAUS | 385 | `icon-roadside-inn.cub` | map footprint; actor stand/membership unsupported |
+| 26 | FARMSTEAD, FARM, HOMESTEAD | GEHOEFT, BAUERNHOF, HOFSTELLE | 386 | `icon-farmstead.cub` | map footprint; actor stand/membership unsupported |
+| 27 | LUMBER HUT, WOODCUTTER LODGE, FOREST HUT | HOLZFAELLERHUETTE, WALDHAUS, FORSTHUETTE | 387 | `icon-lumber-hut.cub` | map footprint; actor stand/membership unsupported |
+| 28 | ROADSIDE POST, GUARD POST, WAYSTATION | STRASSENPOSTEN, WACHTPOSTEN, WEGSTATION | 388 | `icon-roadside-post.cub` | map footprint; actor stand/membership unsupported |
+| 29 | WINDMILL, GRAIN MILL, MILL | WINDMUEHLE, KORNMUEHLE, MUEHLE | 389 | `icon-windmill.cub` | map footprint; actor stand/membership unsupported |
+| 30 | DUNGEON, CATACOMBS, UNDERGROUND VAULT, DEEP HALLS, UNDERCROFT | DUNGEON, KATAKOMBEN, UNTERIRDISCHES GEWOELBE, TIEFE HALLEN, UNTERGEWOELBE | 373 | `icon-cave.cub` | named; no separate map footprint |
+| 31 | DUNGEON, CATACOMBS, UNDERGROUND VAULT, DEEP HALLS, UNDERCROFT | DUNGEON, KATAKOMBEN, UNTERIRDISCHES GEWOELBE, TIEFE HALLEN, UNTERGEWOELBE | 373 | `icon-cave.cub` | map footprint; actor stand/membership unsupported |
+| 32 | GRAVEYARD, CEMETERY, BURIAL GROUND | FRIEDHOF, GRAEBERFELD, BEGRAEBNISSTAETTE | 412 | `icon-gravesite.cub` | cemetery tile; native actor resolves Z |
+| 33 | FORT, STRONGHOLD, FORTRESS | FORT, BASTION, FESTUNG | 413 | `icon-fort.cub` | map footprint; actor stand/membership unsupported |
+| 34 | RUINED FORT, FALLEN STRONGHOLD, FORTRESS RUINS | FESTUNGSRUINE, VERFALLENES FORT, VERFALLENE BASTION | 414 | `icon-ruined-fort.cub` | map footprint; actor stand/membership unsupported |
+| 35 | MAGE TOWER | MAGIERTURM | 441 | `icon-mage-tower.cub` | map footprint; actor stand/membership unsupported |
+| 36 | GNOLL SETTLEMENT | GNOLL-SIEDLUNG | 417 | `icon-gnoll.cub` | map footprint; actor stand/membership unsupported |
+
+Selectors 0 ("no site") and 3 ("generated, unnamed terrain — selector verified on 1,089 raw
+tiles in the survey window, but carries no name or map footprint") never produce a named POI.
+Selectors 30 and 31 are **the same name family** ("Dungeon/Catacombs/Underground Vault/Deep
+Halls/Undercroft") — 30 is the named-but-footprint-less variant, 31 is the one with an actual
+map footprint; both alias to name code 30 (`extract_points_of_interest025.py`: `named = 30 if
+kind == 31 else kind`).
+
+### 1a. Procedural naming grammars (verbatim, all 35 named selectors)
+
+Every named site's display name is generated from one of these `{choice|choice|...}` grammars
+(read from the same `.rdata` descriptor table, `CWO/tools/extract_points_of_interest025.py`
+`tables()` → `grammar`). Several selectors intentionally **share** a grammar (e.g. Ruins/Shrine
+both use the same Greek-ish name bank; Riverbank/Current/Spring/Pond all share a "water"
+name bank) — this is read directly from the binary, not an artifact of our extraction.
+
+| Selector | Naming grammar |
+|---|---|
+| 1 (VILLAGE) | `{ALA|AMA|ARA|AVE|CAELA|ELA|ELI|ILA|IRA|LORA|MIRA|NELA|ORA|SAELA|SERA|TALA|VALA|VELA}{DOR|DRA|LEN|LIA|LIS|LOR|NAR|NIA|REL|RIA|RIN|ROS|SIA|THA|VAN|VEL|VIA|WEN|YN}` |
+| 2 (CASTLE) | `{BLACK|DARK|DUN|GRIM|HIGH|IRON|NIGHT|RAVEN|RED|STONE|STORM|THORN|VAL|WARD|WOLF}{BANE|FALL|GARD|HOLD|KEEP|MARCH|REACH|ROCK|SPIRE|WATCH}` |
+| 4 (CAMP) | `{ASH|BRIGHT|CEDAR|EMBER|FOX|GREEN|HAWK|LANTERN|MOON|PINE|RED|ROWAN|STAR|WAY|WOLF}{FIRE|HAVEN|REST|WATCH|WOOD|CROSSING|CAMP}` |
+| 5 (RUINS) | `{AE|AL|APO|AR|ATH|CAL|DE|EL|HEL|ITH|KY|LY|MY|NA|OR|PHA|THE|XY}{DORA|DROS|LIA|LOS|MOS|NAI|NOS|PHOS|RA|ROS|THEA|THOS|TIS|XOS}` |
+| 6 (SHRINE) | `{AE|AL|APO|AR|ATH|CAL|DE|EL|HEL|ITH|KY|LY|MY|NA|OR|PHA|THE|XY}{DORA|DROS|LIA|LOS|MOS|NAI|NOS|PHOS|RA|ROS|THEA|THOS|TIS|XOS}` |
+| 7 (CLEARING) | `{ALDER|AMBER|ASH|BRIAR|DEW|ELDER|FAIR|FERN|GREEN|HAZEL|MOSS|OAK|ROWAN|SILVER|WILLOW}{BLOOM|BOWER|CROWN|DELL|GLEN|GROVE|HOLLOW|REST|SHADE|VALE}` |
+| 8 (PLATEAU) | `{ASH|CLOUD|COLD|EAGLE|GREY|HIGH|IRON|LONE|MIST|PALE|SKY|STONE|STORM|SUN|WHITE}{CROWN|FALL|PEAK|REACH|RIDGE|ROCK|SHELF|SPIRE|WATCH}` |
+| 9 (ROCK) | `{ASH|CLOUD|COLD|EAGLE|GREY|HIGH|IRON|LONE|MIST|PALE|SKY|STONE|STORM|SUN|WHITE}{CROWN|FALL|PEAK|REACH|RIDGE|ROCK|SHELF|SPIRE|WATCH}` |
+| 10 (RIVERBANK) | `{BLUE|BRIGHT|CLEAR|COLD|DEEP|GLASS|MIST|MOON|QUIET|REED|SILVER|STILL|WHITE|WILLOW}{BROOK|FLOW|MERE|POOL|RILL|RUN|SPRING|WATER|WELL}` |
+| 11 (CURRENT) | `{BLUE|BRIGHT|CLEAR|COLD|DEEP|GLASS|MIST|MOON|QUIET|REED|SILVER|STILL|WHITE|WILLOW}{BROOK|FLOW|MERE|POOL|RILL|RUN|SPRING|WATER|WELL}` |
+| 12 (SPRING) | `{BLUE|BRIGHT|CLEAR|COLD|DEEP|GLASS|MIST|MOON|QUIET|REED|SILVER|STILL|WHITE|WILLOW}{BROOK|FLOW|MERE|POOL|RILL|RUN|SPRING|WATER|WELL}` |
+| 13 (CAVE) | `{BLACK|DEEP|DUSK|ECHO|FROST|GLOOM|GREY|HOLLOW|NIGHT|PALE|SHADOW|STONE}{CHASM|CLEFT|DEN|GROTTO|MAW|VAULT}` |
+| 14 (TREE) | `{ALDER|AMBER|ASH|BRIAR|DEW|ELDER|FAIR|FERN|GREEN|HAZEL|MOSS|OAK|ROWAN|SILVER|WILLOW}{BLOOM|BOWER|CROWN|DELL|GLEN|GROVE|HOLLOW|REST|SHADE|VALE}` |
+| 15 (TOWER) | `{ASH|BLACK|CLOUD|EAGLE|FAR|GREY|HIGH|IRON|LONE|NIGHT|RAVEN|STONE|STORM|WARD|WOLF}{BASTION|CROWN|KEEP|LOOKOUT|REACH|SPIRE|WATCH}` |
+| 16 (WATCHTOWER) | `{ASH|BLACK|CLOUD|EAGLE|FAR|GREY|HIGH|IRON|LONE|NIGHT|RAVEN|STONE|STORM|WARD|WOLF}{BASTION|CROWN|KEEP|LOOKOUT|REACH|SPIRE|WATCH}` |
+| 17 (CRYPT) | `{ASH|BLACK|DARK|DUSK|GREY|HOLLOW|IVORY|LAST|MOURN|NIGHT|PALE|SILENT|VEIL}{CRYPT|HALL|REST|SEPULCHRE|TOMB|VAULT}` |
+| 18 (HILL) | `{ALDER|AMBER|ASH|BRIAR|DEW|ELDER|FAIR|FERN|GREEN|HAZEL|MOSS|OAK|ROWAN|SILVER|WILLOW}{BLOOM|BOWER|CROWN|DELL|GLEN|GROVE|HOLLOW|REST|SHADE|VALE}` |
+| 19 (POND) | `{BLUE|BRIGHT|CLEAR|COLD|DEEP|GLASS|MIST|MOON|QUIET|REED|SILVER|STILL|WHITE|WILLOW}{BROOK|FLOW|MERE|POOL|RILL|RUN|SPRING|WATER|WELL}` |
+| 20 (RUINED CHAPEL) | `{ASH|DAWN|DUSK|FALLEN|LAST|MOON|PALE|QUIET|SAINT|SILENT|SUN|VEIL}{CHAPEL|SANCTUM|VIGIL}` |
+| 21 (MAUSOLEUM) | `{ASH|BLACK|GREY|IVORY|LAST|MOURN|PALE|SILENT|VEIL}{REST|TOMB|VAULT}` |
+| 22 (OUTPOST) | `{ASH|BORDER|FAR|GREY|HIGH|IRON|LONE|RAVEN|STONE|WARD}{POST|WATCH|WARD}` |
+| 23 (STONE CIRCLE) | `{ASH|DAWN|DUSK|ELDER|MOON|PALE|STAR|SUN|VEIL|WHITE}{CIRCLE|RING|STONES}` |
+| 24 (RUINED ARCHIVE) | `{ASH|DUST|ECHO|FALLEN|LAST|PALE|SILENT|STAR|VEIL}{ARCHIVE|HALL|LIBRARY}` |
+| 25 (ROADSIDE INN) | `{AMBER|CEDAR|EMBER|FOX|GOLDEN|GREEN|HAZEL|MOON|OAK|RED|ROWAN|STAR|WAY|WILLOW}{HEARTH|INN|LANTERN|REST}` |
+| 26 (FARMSTEAD) | `{BARLEY|BRIAR|CLOVER|GOLDEN|GREEN|HAZEL|HONEY|OAK|RIVER|SUN|WILLOW}{ACRE|FARM|FIELD|STEAD}` |
+| 27 (LUMBER HUT) | `{ALDER|CEDAR|FIR|HAZEL|OAK|PINE|ROWAN|WILLOW}{HUT|LODGE|WOOD|YARD}` |
+| 28 (ROADSIDE POST) | `{ASH|BORDER|FAR|GREY|HIGH|OAK|RIVER|STONE|WARD|WEST}{POST|WARD|WATCH}` |
+| 29 (WINDMILL) | `{AMBER|BARLEY|CLOVER|GOLDEN|HAZEL|HONEY|OAK|RIVER|SUN|WHEAT|WILLOW}{MILL|SAIL|WHEEL}` |
+| 30 (DUNGEON) | `{ASH|BLACK|DEEP|DUSK|ECHO|FORGOTTEN|GREY|HOLLOW|IRON|NIGHT|SILENT|STONE}{BANE|FALL|MAW|REACH|VEIL|WARD}` |
+| 31 (DUNGEON) | `{ASH|BLACK|DEEP|DUSK|ECHO|FORGOTTEN|GREY|HOLLOW|IRON|NIGHT|SILENT|STONE}{BANE|FALL|MAW|REACH|VEIL|WARD}` |
+| 32 (GRAVEYARD) | `{ASH|DUSK|GREY|HOLLOW|IVORY|MOURN|PALE|SILENT|VEIL}{MEADOW|REST|HOLLOW|GARDEN}` |
+| 33 (FORT) | `{ASH|BLACK|BROKEN|GREY|IRON|RAVEN|STONE|THORN|WOLF}{HOLD|WATCH|WARD|KEEP}` |
+| 34 (RUINED FORT) | `{ASH|BLACK|BROKEN|GREY|IRON|RAVEN|STONE|THORN|WOLF}{HOLD|WATCH|WARD|KEEP}` |
+| 35 (MAGE TOWER) | `{ASH|BLACK|CLOUD|EAGLE|FAR|GREY|HIGH|IRON|LONE|NIGHT|RAVEN|STONE|STORM|WARD|WOLF}{BASTION|CROWN|KEEP|LOOKOUT|REACH|SPIRE|WATCH}` |
+| 36 (GNOLL SETTLEMENT) | `{ASH|BLOOD|BRISTLE|DUST|FANG|RED|THORN|WILD}{CLAW|DEN|FANG|HOWL|TOOTH}` |
+
+### 1b. HUD-only artwork (sprites 127-192, no POI kind attached)
+
+A second, separate contiguous run of sprite ids is pure HUD/UI iconography (shop types, mood
+icons, mission icons) with no associated `PoiKind025` — included here for completeness since
+it shares the same sprite-id address space as the POI icons above.
+
+| Sprite | Artwork |
+|---|---|
+| 127 | `icon-inn.cub` |
+| 128 | `icon-item-shop.cub` |
+| 129 | `icon-weapon-shop.cub` |
+| 130 | `icon-armor-shop.cub` |
+| 131 | `icon-smithy.cub` |
+| 132 | `icon-carpenters-shop.cub` |
+| 133 | `icon-tailors-shop.cub` |
+| 134 | `icon-death.cub` |
+| 135 | `icon-camp.cub` |
+| 136 | `icon-locked.cub` |
+| 137 | `icon-unlocked.cub` |
+| 138 | `icon-key.cub` |
+| 139 | `icon-bandit.cub` |
+| 140 | `icon-ghost.cub` |
+| 141 | `icon-defeat.cub` |
+| 142 | `icon-undead-enemy.cub` |
+| 143 | `icon-insect.cub` |
+| 144 | `icon-slime.cub` |
+| 145 | `icon-demon.cub` |
+| 146 | `icon-monster.cub` |
+| 147 | `icon-cultist.cub` |
+| 148 | `icon-boss.cub` |
+| 149 | `icon-mission.cub` |
+| 150 | `icon-relic-half-left.cub` |
+| 151 | `icon-relic-half-right.cub` |
+| 152 | `icon-relic-setting.cub` |
+| 153 | `icon-relic-setting-left-complete.cub` |
+| 154 | `icon-relic-setting-right-complete.cub` |
+| 155 | `icon-relic-full.cub` |
+| 156 | `icon-artifact.cub` |
+| 157 | `icon-artifact-socket.cub` |
+| 158 | `icon-artifact-socket-activated.cub` |
+| 159 | `icon-reward.cub` |
+| 160 | `icon-right-arrow.cub` |
+| 161 | `icon-dot.cub` |
+| 162 | `icon-iron-door.cub` |
+| 163 | `icon-chest.cub` |
+| 164 | `icon-not.cub` |
+| 165 | `icon-take.cub` |
+| 166 | `icon-question.cub` |
+| 167 | `icon-exclamation.cub` |
+| 168 | `icon-find.cub` |
+| 169 | `icon-go.cub` |
+| 170 | `icon-here.cub` |
+| 171 | `icon-scared.cub` |
+| 172 | `icon-angry.cub` |
+| 173 | `icon-cry.cub` |
+| 174 | `icon-smile.cub` |
+| 175 | `icon-eye.cub` |
+| 176 | `icon-pouch.cub` |
+| 177 | `icon-hourglass.cub` |
+| 178 | `icon-watch.cub` |
+| 179 | `icon-diary.cub` |
+| 180 | `icon-fork.cub` |
+| 181 | `icon-spoon.cub` |
+| 182 | `icon-comb.cub` |
+| 183 | `icon-vase.cub` |
+| 184 | `icon-heart.cub` |
+| 185 | `icon-please.cub` |
+| 186 | `icon-return.cub` |
+| 187 | `icon-npc.cub` |
+| 188 | `icon-old-man.cub` |
+| 189 | `icon-ok.cub` |
+| 190 | `icon-gift.cub` |
+| 191 | `icon-talk.cub` |
+| 192 | `icon-lever.cub` |
+
+### 1c. The 113-entry world-fixture catalog (small props, not whole buildings)
+
+A **third**, independent catalog: `CWO/WollayEmu.Game/Data/PointOfInterestKinds025.json`'s
+`fixtureTypes` array, 113 entries (ids 0-112), read from a 16-byte bilingual name array at
+native RVA `0x519AC0` (AVX2) / `0x4E7328` (baseline). These are the actual `.cub` sprite
+*objects* the game furnishes a site with (doors, fences, chests, altars, market stands,
+sarcophagi, ancient tablets/statues, torture-rack pieces, shop shelving) — confirmed (see §3)
+to be **small decorative/interactive props, never a whole house or dungeon-room prefab**.
+
+| ID | English | German |
 |---|---|---|
-| House style (7 variants) | biome switch, else `hash(realm+8983)&3` | `BuildingTypes.cpp:57-89` |
-| Battlements (bool) | `type==Tower ? hash(realm+12003)&1==0 : ...` | `BuildingTypes.cpp:15-23` |
-| Roof (bool) | `type==Tower ? hash(realm+9063)&1!=0 : ...` | `BuildingTypes.cpp:25-43` |
-| Tower radius (20-32, 13 values) | `hash(realm+98133)%13+20` | `BuildingTypes.cpp:141-145` |
-| Tower colour | `shade=hash(realm+708)%150+100; (shade+hash(realm+5323)%50, ...+123..., ...+223...)` | `BuildingTypes.cpp:660-665` |
-| Castle colour | `shade=hash(realm+3434)%150+100; +98632/+4234/+49049` | `BuildingTypes.cpp:647-650` |
-
-All of the above are ported verbatim in `web/js/structures.js` (`generateTower`,
-`generateHouse`, `houseStyle`). **Verified numerically 2026-11-30** against a hand-written
-C reference for both hash primitives (`random(x,y)` and `hash(x)`) — see `docs/VALIDATION.md`.
-
-### Variant counts enumerated
-- House style: **7** (`HouseStyle_PlainFrame` .. `_SavannahLowRoof`).
-- Dungeon room style: **3** (`Standard`, `Wide`, `Overgrown`).
-- Pillar style: **4**. Hall pillar style: **3**.
-- Tower radius: **13** discrete values (20..32 blocks).
-- Crypt name grammar (Tier B): exactly **72** generated names (12×6).
-- Room/part composition: effectively unbounded — it's a typed room-graph, not a fixed list
-  (see §3).
+| 0 | STREET LIGHT | STRASSENLAMPE |
+| 1 | WOODEN DOOR | HOLZTUER |
+| 2 | WOODEN DOOR | HOLZTUER |
+| 3 | WOODEN WINDOW | HOLZFENSTER |
+| 4 | CASTLE WINDOW | BURG-FENSTER |
+| 5 | WOODEN FENCE | HOLZZAUN |
+| 6 | WOODEN FENCE | HOLZZAUN |
+| 7 | WOODEN FENCE | HOLZZAUN |
+| 8 | WOODEN FENCE | HOLZZAUN |
+| 9 | WOODEN BENCH | HOLZBANK |
+| 10 | IRON FENCE 1 | EISENZAUN |
+| 11 | IRON FENCE 2 | EISENZAUN |
+| 12 | IRON FENCE 3 | EISENZAUN |
+| 13 | IRON BENCH | EISENBANK |
+| 14 | FLOWER BOX 1 | BLUMENKASTEN |
+| 15 | FLOWER BOX 2 | BLUMENKASTEN |
+| 16 | FLOWER BOX 3 | BLUMENKASTEN |
+| 17 | CRATE 1 | KISTE |
+| 18 | CRATE 2 | KISTE |
+| 19 | BARREL | FASS |
+| 20 | SACK | SACK |
+| 21 | FURNACE | OFEN |
+| 22 | ANVIL | AMBOSS |
+| 23 | SAW | SAEGE |
+| 24 | WORKBENCH | WERKBANK |
+| 25 | SPINNING WHEEL | SPINNRAD |
+| 26 | LOOM | WEBSTUHL |
+| 27 | CAMPFIRE | LAGERFEUER |
+| 28 | GATE | TOR |
+| 29 | PUMPKIN | KUERBIS |
+| 30 | IRON DOOR | EISENTUER |
+| 31 | CHEST | TRUHE |
+| 32 | WOODEN STOOL | HOLZHOCKER |
+| 33 | WOODEN STOOL | HOLZHOCKER |
+| 34 | WOODEN STOOL | HOLZHOCKER |
+| 35 | PEDESTAL | SOCKEL |
+| 36 | ALTAR | ALTAR |
+| 37 | LECTERN | LESEPULT |
+| 38 | BRAZIER | FEUERSCHALE |
+| 39 | PORTAL | PORTAL |
+| 40 | WELL | BRUNNEN |
+| 41 | BELL | GLOCKE |
+| 42 | CAGE | KAEFIG |
+| 43 | SARCOPHAGUS | SARKOPHAG |
+| 44 | MARKET STAND | MARKTSTAND |
+| 45 | MARKET STAND | MARKTSTAND |
+| 46 | MARKET STAND | MARKTSTAND |
+| 47 | KEY | SCHLUESSEL |
+| 48 | LEFT RELIC PIECE | LINKE RELIKTHAELFTE |
+| 49 | RIGHT RELIC PIECE | RECHTE RELIKTHAELFTE |
+| 50 | ARTIFACT | ARTEFAKT |
+| 51 | POUCH | BEUTEL |
+| 52 | ANCIENT CHEST | ANTIKE TRUHE |
+| 53 | HOURGLASS | SANDUHR |
+| 54 | WATCH | UHR |
+| 55 | DIARY | TAGEBUCH |
+| 56 | FORK | GABEL |
+| 57 | SPOON | LOEFFEL |
+| 58 | COMB | KAMM |
+| 59 | VASE | VASE |
+| 60 | TORTURE RACK | FOLTERBANK |
+| 61 | LEG IRONS | FUSSFESSELN |
+| 62 | POLE | PFAHL |
+| 63 | CEILING CHAIN | DECKENKETTE |
+| 64 | LEVER | HEBEL |
+| 65 | ANCIENT TABLET | ALTE TAFEL |
+| 66 | ANCIENT RELIEF | ALTES RELIEF |
+| 67 | ANCIENT STATUE | ALTE STATUE |
+| 68 | BROKEN ANCIENT STATUE | ZERBROCHENE ALTE STATUE |
+| 69 | ANCIENT PEDESTAL | ALTER SOCKEL |
+| 70 | MEMORY STONE | ERINNERUNGSSTEIN |
+| 71 | ANCIENT SEAL | ALTES SIEGEL |
+| 72 | GARGOYLE | GARGOYLE |
+| 73 | CRYPT TABLET | GRUFTTAFEL |
+| 74 | SARCOPHAGUS | SARKOPHAG |
+| 75 | MOURNING STATUE | TRAUERSTATUE |
+| 76 | RELIQUARY | RELIQUIAR |
+| 77 | DRUID RUNESTONE | DRUIDEN-RUNENSTEIN |
+| 78 | TREE CARVING | BAUMSCHNITZEREI |
+| 79 | OFFERING STONE | OPFERSTEIN |
+| 80 | ORDER LECTERN | ORDENSLESEPULT |
+| 81 | WARD STONE | BANNSTEIN |
+| 82 | ORDER MEMORIAL | ORDENSDENKMAL |
+| 83 | ORDER ALTAR | ORDENSALTAR |
+| 84 | DARK ALTAR | DUNKLER ALTAR |
+| 85 | OPEN FOLIO | OFFENER FOLIANT |
+| 86 | GRAVESTONE | GRABSTEIN |
+| 87 | CULT TOME | KULTISTENFOLIANT |
+| 88 | CULT IDOL | KULTISTENIDOLE |
+| 89 | NECROMANCER FOLIO | NEKROMANTENFOLIANT |
+| 90 | WEATHERED PLAQUE | VERWITTERTE PLAKETTE |
+| 91 | GRAVESTONE | GRABSTEIN |
+| 92 | EAGLE | ADLER |
+| 93 | BEACH UMBRELLA | SONNENSCHIRM |
+| 94 | BEACH TOWEL | STRANDHANDTUCH |
+| 95 | TABLE | TISCH |
+| 96 | SHELF | REGAL |
+| 97 | SHELF | REGAL |
+| 98 | SHELF | REGAL |
+| 99 | BED | BETT |
+| 100 | COUNTER | THEKE |
+| 101 | SHELF | REGAL |
+| 102 | SHELF | REGAL |
+| 103 | SHELF | REGAL |
+| 104 | FLOWER VASE | BLUMENVASE |
+| 105 | FLOWER VASE | BLUMENVASE |
+| 106 | FLOWER VASE | BLUMENVASE |
+| 107 | VASE | VASE |
+| 108 | VASE | VASE |
+| 109 | VASE | VASE |
+| 110 | VASE | VASE |
+| 111 | BEDSIDE TABLE | NACHTTISCH |
+| 112 | CUSTOMIZATION WORKBENCH | BEARBEITUNGSWERKBANK |
 
 ---
 
-## 3. How structures are built into voxels: procedural code, not prefabs
+## 2. How a site's exact position, footprint and name are computed (exact, re-implementable)
 
-- **`StructureBuilder`** (`StructureBuilder.cpp`, 1150 lines): a geometry-drawing toolkit —
-  `box`, `cylinder`, `cylinderShaft`, `cone`, `sphere`, `stairsX/Y`, `battlementX/Y`,
-  `chain`, `ladder`, `spiral`, `tubeX/Y`, `angularColumn`, `angularPillar`, `roundPillar`,
-  `stalactite`, `foundation`. Writes voxels directly via `setCubeBlock` with computed
-  colours. **No `.cub`/sprite file loaded** — pure procedural code, same idiom as
-  `cwo-cgen`'s 0.2.5 creaturegen closures.
-- **`LandmarkBuilder`** (743 lines): same idiom for trees/landmarks — `birch`, `oak`,
-  `evergreen`, `jungleTree`, `radialPalm`, `stump`, `trunk`, `buildBranch`, leaf clumps,
-  all closed-form math + `rand()`/`noise()` jitter (reproducible — see `docs/SEEDING.md`).
-- **`CaveBuilder`** (451 lines): noise-displaced ellipsoid carving (`noise(blockX*0.01+
-  4394.0, blockY*0.01+8974.0)`-style), no room-graph, no prefab.
-- **`ArtifactGenerator`** (639 lines): procedural quest-item voxel meshes (vase, amulet,
-  ring, gem, crown, scepter) into a 24×24×24 buffer — same `hash`/noise idiom, confirming
-  it spans the whole subsystem family, not just buildings.
-- **The room layout IS a typed cell graph** (`StructureCell.h`): `kind` (`None, Room,
-  Guardian, LootChest, EndBoss, RewardChest, Enemy, Doorway, DeepPit, WaterPool, LavaPool,
-  MuckPool`), `roomPart` (`CentralPillar, Gate, LockedGate, RuneGate, MissionRoom,
-  EmptyGate, RaisedWalk, Dais, CrossBeam, Stalactite, Activator, EntranceMarker`), `style`
-  (1 bit: 16 vs 20-block storey height). A parallel `CorridorKind` enum connects rooms.
-  Dungeons/crypts are a **grid of typed 8×8-cell rooms** (`CellsPerDungeonRoom=8`),
-  populated by `StructureBuilder`/`PlantBuilder` drawing code keyed on `kind`/`roomPart`.
-- **`PlantBuilder`** confirms per-dungeon-type decoration palettes keyed off
-  `World::dungeonType`: Sewers→{Stove,Trough,Column,Bracket}+Chain; Catacombs→{Alcoves,
-  ColumnWide,Bracket}+Chain+Skull; Shrine→{Pier}+Ivy+Liana; Grotto→Liana+Stalactite;
-  Vault→{Alcoves,Column,Bracket}; Temple→{Alcoves,Buttress,Bracket}+Liana;
-  Pyramid→{Alcoves,Pier,Bracket}.
-- **Omega 0.2.5 (Tier B)**: real `.cub` sprite assets exist, but **only for small
-  furniture/fixture props** (`door.cub`, `chest-base02.cub`, `altar.cub`, `sarcophagus.cub`,
-  `market-stand1-3.cub`, dozens of `ambient-*` tablets/statues/gargoyles) — never a
-  whole-house or whole-dungeon-room prefab. Consistent with Tier A: building **shells**
-  are code-generated voxels; `.cub` files are small decorative overlays, exactly the same
-  role creature-part `.cub` files serve in `cwo-cgen`.
+This is the real map-builder logic at native RVA `0x4A3A75`..`0x4A3F2B` (AVX2) /
+`0x4718E5`..`0x471DB3` (baseline) — ported **line-for-line** from
+`CWO/tools/extract_points_of_interest025.py`'s `projection()` (itself independently
+re-implemented in C# as `WollayEmu.Game/PointOfInterest025.cs` `FromTile`, and the two are
+checked to produce identical results). This is the entire live logic in `web/js/structures.js`'s
+`mix()` function plus the (currently inert, data-already-baked-in) comment describing it:
 
-**What `cwo-tgen` actually ports**: a faithful, scaled-down subset of the real recipes —
-`generateTower` (StructureBuilder cylinder/battlements/roof), `generateHouse`
-(StructureBuilder box + real `houseStyle` colour/roof-shape selection), `generateOak`
-(LandmarkBuilder trunk taper + crown, simplified from the full root/branch recursion). Full
-100-type/134-case dispatch is out of scope for this pass — every *type name and variant
-selection formula* is ported and correct; only a few representative *geometries* are
-rendered, with the rest shown as a labeled placement marker.
+```js
+// uint32 avalanche -- the native map-builder's name-seed mixer
+function mix(value) {
+  value = value >>> 0;
+  value = Math.imul(value ^ (value >>> 13), 0x4bf19f61) >>> 0;
+  return (value ^ (value >>> 16)) >>> 0;
+}
+```
 
----
+Given a tile at unsigned world-voxel-tile coordinates `(tx, ty)` (1 tile = 16 voxels), its
+24-byte generated tile record, and the terrain cell's class byte:
 
-## 4. Placement relative to terrain
+1. **Read** `kind = tile[21]` (the `PoiKind025` selector) and `sub = tile[22]` (a per-tile
+   sub-id used both for the alignment test below and for name-seed derivation). If
+   `kind` is 0, 3, 30, or `>36`, the tile has no site (30 is "named but footprint-less").
+2. **Region key**: `region = (tx>>6)*0x165667b1 + (ty>>6)*0x27d4eb2f` — the same
+   `0x165667b1`/`0x27d4eb2f` engine-wide coordinate mixers used throughout the terrain pipeline
+   (see `docs/TERRAIN_PIPELINE.md`), keyed to the tile's enclosing 64-tile cell.
+3. **Name seed**: `nameSeed = mix(mix(region + 0xf48f115c)*0x165667b1 + (namedKind*0x85ebca6b +
+   sub)*0x27d4eb2f)`, where `namedKind` is 30 for selector 31 and the selector itself
+   otherwise. This seed indexes into the grammar table in §1a to produce the actual name
+   string (via the native name formatter, RVA `0x2E69E0`/`0x2B8330`).
+4. **Bounding box**, by kind family:
+   - **Village (1) / Castle (2) / AncientSite (5)** — "macro" kinds. Their footprint is NOT
+     tile-aligned to the sub-id; instead each axis independently draws a lane position inside
+     the 64-tile cell: `lane = (cellClass in 15..19) ? 32 : (mix(region+salt) % 60) + 2`
+     (salts `0x52e81374` for X, `0xf935f0a2` for Z), clamped to `[1,42]` after subtracting 10,
+     snapped to the cell's 64-tile grid. Width is **22 tiles for Village, 17 for Castle/Ruins**.
+   - **GnollSettlement (36)** — requires a specific physical-plot byte (`tile[15] == 30`);
+     position offset by `tile[17]`'s low/high nibble, size `6 + (tile[4]&3)` ×
+     `6 + ((tile[4]>>2)&3)`.
+   - **Every other named kind** — requires the **alignment test**
+     `((tx ^ sub) | (ty ^ (sub>>3))) & 7 == 0` (i.e. the tile's own coordinates, XORed with its
+     sub-id, must be a multiple of 8 on both axes — this is what makes a large multi-tile
+     "feature" register at exactly one canonical tile instead of once per covered tile).
+     Roadside kinds (25-29) additionally require tile byte `tile[23] & 0x40`. The footprint
+     **radius** (in tiles) around that canonical tile is kind-dependent: Watchtower → 0/+1;
+     Tower/RuinedChapel/Outpost/Archive → 0/+2; MageTower → 0/+4; Camp/Shrine/Rock/Cave/
+     Crypt/Mausoleum/DungeonMarker → 1/+2; Clearing/Plateau/Tree/Pond/Graveyard/Fort/
+     RuinedFort → 3/+4; Hill → 4/+5; everything else → 2/+3.
+5. Convert the resulting tile bounds to world voxels (`× 16`) — this is the exact
+   `[minX, minZ, maxX, maxZ]` recorded for every site in §4's survey data.
 
-- **Place-cell grid**: 1024×1024-block cells (`BlocksPerPlace`). `World::isLargePlace`
-  (`WorldPlaces.cpp:60-67`): `random(x/2+3776829, y/2)&1==0` (≈half of 2×2-cell blocks) OR
-  `isLargePlaceAlways` (diagonal lattice `x+5y≡1 mod 7`, one in seven).
-- **Radii**: small=250, large=500 blocks, with up to 32 blocks of noise-displaced
-  irregular border (`placeSquaredDistance`, anisotropic noise 0.005/0.01).
-- **Influence falloff**: `(1-d²/r²)²` inside the radius, 0 outside (`placeInfluence`) —
-  this *is* the minimum-spacing mechanism: places sit one per cell with jitter, and their
-  influence smoothly fades to zero at the radius, so nothing hard-overlaps.
-- **`World::locationType(x,y,large)`** assigns the actual `PlaceType` — **fully
-  decompiled and ported in this pass** (`World.cpp:4154-4328`, both the large- and
-  small-place branches, 19/24-way switches on `random(x+2805729,y)`, biome-gated via
-  `landBiome`/`findNearestRegion` for Temple/Pyramid/Castle/Lake/Forest/Glade variants).
-- **Terrain-height alignment**: `StructureBuilder::foundation`/`stairsX/Y` walk downward
-  per-column until they hit solid, non-destructible ground — buildings are not stamped at
-  a fixed Z. `World::dungeonZ` is likewise terrain-height-derived.
-- **Orientation**: `StructureBuilder::setPlacement` builds a placement matrix from
-  `(x,y,z,sizeX,sizeY,rotation,mirrored)` — quarter-turn + optional mirror, itself
-  hash/rand-driven per instance.
+**Net effect**: a site's position, exact footprint size, and display name are **100%
+deterministic functions of its tile coordinates and the terrain generator's own per-tile
+output** — there is no server-side or session-random component to where a POI's *marker*
+sits. (Whether what *populates* that footprint — actors, loot, room layout — has a
+server-authoritative component is a separate, still-open question; see §6.)
 
 ---
 
-## 5. Known RVAs for the 0.2.5 Omega structure-spawning entry points
+## 3. How a site is actually built: what we know, and the much larger piece we don't
 
-- `FUN_1800ad9d0` (88,809 B) — **the structure dispatch**: 134 structure-type cases.
-- `FUN_1800d8180` (17,039 B) — second mesh builder, same fixture-slot reads.
-- `FUN_1803942f0` (60,338 B) — the world-object sprite table registrar (327 `.cub`
-  registrations — small fixtures only, see §3).
-- `FUN_1801d1e70` (1,681 B) — per-record initializer.
-- Terrain cell generator (shared with terrain pipeline): `0x22F120` (re-anchored this
-  pass, see `docs/TERRAIN_PIPELINE.md` Stage 7); feature builder `0x4E6B20` (Stage 14).
-- Map-pin icon array: `0x1804f8980` (64 entries). POI site-icon arrays: `0x1804f90d0+`,
-  `0x1804f9258+`, `0x1804f9340+` (46 entries). Crypt-name grammar table: `0x180519213`.
-
-**Still open**: a case-by-case mapping between the 0.2.5 dispatch's 134 cases and Tier A's
-100 `BuildingType` values has not been established; whether 0.2.5 reused Tier A's exact
-salts verbatim is unconfirmed; the fixture-slot writer (who populates `app+0x134` etc.) is
-unidentified (candidate `FUN_1800a9d70`).
+- **Small fixtures are `.cub` sprites** (§1c) — confirmed from the world-object sprite table
+  registrar, native RVA `0x1803942f0` (60,338 B, 327 `.cub` registrations, identity-mapped
+  slot↔id). Doors, chests, altars, market stands, ambient statues/tablets/gargoyles — **never**
+  a whole-house or whole-dungeon-room prefab.
+- **The actual room/building shell geometry lives inside one enormous function**: native RVA
+  `0x1800ad9d0` — 88,809 bytes, the single largest function in the entire binary, a **134-case
+  structure-type dispatch**. A second, smaller mesh builder sits at `0x1800d8180` (17,039 B,
+  same fixture-slot reads), and `0x1801d1e70` (1,681 B) initializes each structure-instance
+  record (`memset` of a 0x640c0-byte record, default id `0xffffffff`).
+- **What is NOT modeled in this viewer, honestly**: nobody has decompiled `0x1800ad9d0`'s 134
+  cases one-by-one yet. We do not know, from verified 0.2.5 evidence, what a Village's houses
+  actually look like, how a Castle's walls/towers are laid out, or what a Dungeon's internal
+  room graph is. Until that dispatch is decompiled case-by-case, **this viewer cannot draw
+  real building geometry** — see §5 for exactly what it draws instead.
+- **Fixture-slot provenance is still open**: both mesh builders read object-record ids from
+  app-state fixture slots (`app+0x134, +0x138, +0x13c, +0x140, +0x3f4, +0x718`, default
+  fallback `app+0xc0`), but the function that *writes* those slots has not been identified
+  (candidate `FUN_1800a9d70`) — plausibly the zone-instance stream deserializer, which would be
+  consistent with creature spawns also being server-pushed onto a client-fixed cell grid.
 
 ---
 
-## 6. What remains unknown
+## 4. The real site survey: 267 recorded structures, not a generator
 
-1. `World::locationType`'s biome-gating is now fully known (§4), but the **source** of its
-   `landBiome(region)`/`findNearestRegion` inputs in Omega 0.2.5 is approximated in
-   `web/js/structures.js`'s `biomeGuess` (a position/height heuristic), not a port of the
-   real region system — see `docs/SEEDING.md` §4 for the explicit caveat.
-2. 0.2.5's 134-case structure dispatch internals (`FUN_1800ad9d0`) — not decompiled
-   case-by-case in this pass.
-3. Whether 0.2.5 villages/dungeons are generated fully client-side (deterministic, like
-   Tier A) or have any server-authoritative component layered on top — by analogy with
-   creature spawns (server-pushed on a client-fixed cell grid) this is plausible but
-   unverified for structures specifically.
+`CWO/tools/extract_points_of_interest025.py` calls directly into the **unmodified, live**
+0.2.5 AVX2 binary via `ctypes`:
+
+```python
+self.generate = ctypes.WINFUNCTYPE(None, u32, u32, p, ctypes.c_uint8)(self.dll._handle + 0x22F120)
+self.format_name = ctypes.WINFUNCTYPE(p, p, ctypes.c_uint8, u32, u32)(self.dll._handle + 0x2E69E0)
+```
+
+`self.generate(cx, cy, buf, 0)` runs the real terrain generator for a 64×64-tile cell and
+returns its real output bytes (the same per-tile `kind`/`sub`/class bytes §2 consumes);
+`self.format_name(...)` runs the real name formatter. The tool then applies the exact §2 math
+to every non-zero tile, producing real `(kind, bounds, nameSeed, name)` rows, and **asserts the
+AVX2 and baseline backends produce byte-identical results** before accepting them
+(`extract_points_of_interest025.py:220-224`).
+
+The checked-in survey (`CWO/WollayEmu.Game/Data/PointOfInterestSites025.json`) covers an
+11,000×11,000-voxel window (place-cell radius 5) around world-voxel `(2147485305,
+2147486482)` — the stock world's "Irawen Village" vicinity (independently named in earlier
+gameplay-observation sessions; the freshly re-extracted data reproduces the exact same name,
+which is a strong cross-validation). It contains **267 stock (seedless) site witnesses**, which
+`web/js/structures.js` embeds verbatim (the JSON's 11 additional `seed: 2027` rows are a
+*different*, custom-seeded world and are deliberately excluded — this viewer's terrain is the
+seedless stock world, see `docs/SEEDING.md`).
+
+### What every one of the 267 real sites actually is, grouped by selector
+
+| Selector | Kind | Count in survey | Example real names |
+|---|---|---|---|
+| 1 | VILLAGE | 20 | Amasia Settlement, Aravan Settlement, Elidra Settlement |
+| 2 | CASTLE | 3 | Fortress Of Stonewatch, Keep Of Nightgard, Keep Of Ravenmarch |
+| 5 | RUINS | 4 | Dexos Ruins, Kytis Ancient City, Lyros Remains |
+| 6 | SHRINE | 5 | Ancient Shrine Of Xyphos, Apora Ancient Shrine, Calmos Shrine |
+| 7 | CLEARING | 3 | Briarhollow, Forest Clearing Of Ambershade, Mossrest Forest Clearing |
+| 8 | PLATEAU | 6 | Eaglecrown Highland, Heights Of Lonecrown, Mistspire Highland |
+| 9 | ROCK | 23 | Ashcrown Rock, Boulder Of Stonefall, Coldspire |
+| 10 | RIVERBANK | 10 | Brightspring Waterside, Deeprun, Mistrun |
+| 11 | CURRENT | 14 | Bluerill Rapids, Clearpool Rapids, Coldflow |
+| 12 | SPRING | 6 | Clearspring, Headwater Of Clearrill, Headwater Of Whiterill |
+| 13 | CAVE | 14 | Blackvault, Deepgrotto, Duskgrotto |
+| 15 | TOWER | 2 | Stormspire, Wolfwatch |
+| 16 | WATCHTOWER | 2 | Lonespire, Nightkeep |
+| 17 | CRYPT | 10 | Blackrest Tomb, Darkrest Mausoleum, Greysepulchre |
+| 18 | HILL | 19 | Alderbloom Mound, Alderbower Height, Fernbower Mound |
+| 19 | POND | 15 | Bluespring Pool, Clearpool, Deepwater Pond |
+| 20 | RUINED CHAPEL | 5 | Ashsanctum, Lastsanctum, Silentchapel |
+| 21 | MAUSOLEUM | 1 | Lasttomb |
+| 23 | STONE CIRCLE | 1 | Ashring |
+| 24 | RUINED ARCHIVE | 2 | Dusthall, Dustlibrary |
+| 25 | ROADSIDE INN | 8 | Emberlantern, Emberrest, Goldenhearth |
+| 26 | FARMSTEAD | 4 | Barleyfarm, Cloveracre, Hazelfield |
+| 28 | ROADSIDE POST | 1 | Borderward |
+| 29 | WINDMILL | 1 | Amberwheel |
+| 31 | DUNGEON | 6 | Echobane Deep Halls, Echoward Undercroft, Silentmaw Catacombs |
+| 32 | GRAVEYARD | 32 | Burial Ground Of Ashhollow, Burial Ground Of Hollowmeadow, Burial Ground Of Hollowrest |
+| 33 | FORT | 26 | Blackwatch Stronghold, Brokenkeep Fortress, Brokenward Stronghold |
+| 34 | RUINED FORT | 19 | Ashhold Fortress Ruins, Ashward Fallen Stronghold, Ashwatch Ruined Fort |
+| 35 | MAGE TOWER | 3 | Highspire, Nightbastion, Stormbastion |
+| 36 | GNOLL SETTLEMENT | 2 | Gnoll Settlement Of Bristlehowl, Thornclaw Gnoll Settlement |
+
+### What this viewer renders, precisely
+
+For a world-space rectangle (the current chunk, or the minimap's wider window),
+`Structures.sitesInRect()` returns every recorded site whose real bounding box overlaps it.
+Each is drawn as:
+- a flat-topped slab **sized to its real recorded footprint** (`maxX-minX` × `maxZ-minZ`
+  voxels), coloured by a viewer-only "family" grouping (settlement/military/dungeon/
+  ancient/nature — a UI convenience, not a native field) and positioned at its real centre,
+  snapped to this viewer's own terrain height at that point;
+- a sprite label showing its **real, engine-generated name** (e.g. "Irawen Village",
+  "Fortress Of Stonewatch", "Fortress Ruins Of Ironward").
+
+This is a **footprint marker, not a reconstructed building** — see §3 for why voxel-accurate
+geometry isn't available yet. Outside the surveyed ~11,000-voxel window, the viewer correctly
+shows **zero** structures: this is not a bug or a sparse generator running dry, it is an honest
+reflection of "we have not captured real data there yet" (the real game certainly has more
+structures beyond this window). The in-app copy says exactly this when a chunk has no
+recorded site.
+
+---
+
+## 5. Known RVAs (0.2.5, image base `0x180000000`)
+
+| What | AVX2 RVA | Baseline RVA | Notes |
+|---|---|---|---|
+| Terrain/tile generator | `0x22F120` | `0x20A7C0` | `(cellX, cellY, outBuf+8, 0)` → one 64×64-tile cell, 24B/tile |
+| Region-class store | `0x114F70` | — | called from the generator, writes cell class to generator output `+4` |
+| Map builder / site projection | `0x4A3A75`..`0x4A3F2B` | `0x4718E5`..`0x471DB3` | §2's exact math |
+| Geometry/extent table (data) | `0x530970` | `0x4FE410` | indexed by `kind-4`, distinct extents per kind |
+| Name formatter + descriptor tables | `0x2E69E0` (tables `0x51D4B0`,`0x51D6F0`) | `0x2B8330` (tables `0x4EAC70`,`0x4EAEB0`) | §1a grammars |
+| Scene-icon selector (data) | `0x531A8C` | `0x4FF52C` | 36-entry ushort table |
+| Fixture-name array (data) | `0x519AC0` | `0x4E7328` | §1c, 113×16B bilingual |
+| Structure dispatch (undecoded) | `0x1800ad9d0` | — | 88,809 B, 134 structure-type cases — §3 |
+| Second mesh builder | `0x1800d8180` | — | 17,039 B |
+| Structure-record initializer | `0x1801d1e70` | — | 1,681 B |
+| World-object sprite table | `0x1803942f0` | — | 60,338 B, 327 `.cub` registrations |
+| Map-pin icon array (data) | `0x1804f8980` | — | 64 entries, stride 8 |
+
+---
+
+## 6. What remains unknown (honest, not glossed over)
+
+1. **The 134-case structure dispatch (`0x1800ad9d0`) has not been decompiled case-by-case.**
+   This is the single biggest gap: until it is, no 0.2.5-verified building/room geometry can
+   be drawn, only footprint markers (§4).
+2. **The fixture-slot writer is unidentified** (candidate `FUN_1800a9d70`) — needs either a
+   zone-stream deserializer trace or a live read while standing at a known site.
+3. **Whether a site's *contents* (actors, loot, interior layout) are generated client-side or
+   streamed server-side is unresolved** for structures specifically. By analogy with confirmed
+   creature-spawn behaviour (server-pushed onto a client-fixed cell grid), a split between
+   "the client can regenerate the empty shell deterministically" and "population is
+   server-authoritative" is plausible but **not independently verified for structures**.
+4. **Only a ~11,000×11,000-voxel window has been surveyed.** The real game certainly has many
+   more structures; extending the survey (re-running `extract_points_of_interest025.py` with a
+   larger `--radius`) is pure mechanical work, not new reverse-engineering, whenever a wider
+   demo area is wanted.

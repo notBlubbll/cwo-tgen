@@ -1,12 +1,19 @@
 # Biomes & Terrain Surface Features
 
+**Policy note (2026-11-30, see `docs/STRUCTURES.md` "Why no Tier-A content" for the full
+rationale applied project-wide):** §1-2 below describe the 2019 `Infinite-Cubes` ("Tier A")
+predecessor's biome system. **None of it is ported, rendered, or used by this viewer** — it
+is included purely as clearly-labeled, unverified comparative background, because the raw
+Omega decompile corpus contains zero string literals or symbol names for biome/grass/sand/
+snow/desert/jungle/lava/river/cliff/road (so there is nothing 0.2.5-verified to document
+*names* with yet). `web/js/tgen.js`'s own `biomeAt()` is a small, independent height-band
+classifier (`docs/TERRAIN_PIPELINE.md`) with no relationship to Tier A's 14-value catalog
+below. Every claim in §1-2 is explicitly tagged "Tier A" and should not be read as a fact
+about Omega; anywhere a byte value couldn't be tied to a name with direct 0.2.5 evidence, it
+is marked UNCERTAIN.
+
 Consolidated 2026-11-30 from a dedicated research pass over 17 prior findings files plus
-the 2019 `Infinite-Cubes` reference source. **Headline caveat**: the raw Omega decompile
-corpus contains **zero string literals or symbol names** for biome/grass/sand/snow/desert/
-jungle/lava/river/cliff/road — everything about *names* below comes from the 2019 Tier-A
-reference (treated as the semantic authority), cross-checked numerically against Omega's
-binary constants where possible. Anywhere a byte value couldn't be tied to a name with
-direct evidence, it's marked UNCERTAIN.
+the 2019 `Infinite-Cubes` reference source.
 
 ## 1. The 14-value biome catalog (Tier A, `WorldIds.h:194-210`)
 

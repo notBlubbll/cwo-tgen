@@ -153,11 +153,13 @@ sampling footprint exactly (adjacent blocks share edge samples, giving a seamles
 ## Stage 14 — structures / features (see `docs/STRUCTURES.md`)
 0.2.1 `FUN_1804cd290` (feature builder: places a feature with hashed rotation
 `(hash>>0xf ^ hash) % 360`) → 0.2.5 RVA **`0x4E6B20`** (`+0x19890`). This is Omega's own
-(0.2.5-native) structure/feature placement entry point — **not yet decompiled case-by-case
-against the Tier A `BuildingType` catalog** (see `docs/STRUCTURES.md` §5-6). `cwo-tgen`'s
-viewer instead overlays the fully-decoded Tier A 2019 placement formulas
-(`locationType`/`mortalRealm`/`placeCenter`) on top of this terrain, clearly documented as
-a cross-generation overlay rather than a single unified pipeline (`docs/SEEDING.md` §4).
+(0.2.5-native) structure/feature placement entry point — its internal tile-kind assignment
+has not been decompiled far enough to reproduce from scratch (see `docs/STRUCTURES.md`
+"What is not modeled"). `cwo-tgen`'s viewer instead overlays a **real, recorded survey** of
+267 site witnesses captured by directly calling the live 0.2.5 terrain generator and name
+formatter (RVAs `0x22F120`/`0x2E69E0`) through `ctypes` — see `docs/STRUCTURES.md` for the
+full data provenance. This project no longer carries any 2019 `Infinite-Cubes` ("Tier A")
+placement math — see `docs/STRUCTURES.md` "Why no Tier-A content".
 
 ## Stage 15 — the meshes
 0.2.1 `FUN_1800ad9d0` (88.8 KB, the largest function in the binary — also independently

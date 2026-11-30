@@ -18,12 +18,15 @@ pipeline, with the real place-cell structure lattice overlaid on top.
   `cubeworld-avx2.dll` (`docs/TERRAIN_PIPELINE.md`, `docs/VALIDATION.md`). The 256-byte
   permutation table and skew constants were re-extracted directly from the current binary
   this session and found byte-identical at 15 separate `.rdata` locations.
-- **Structures**: the real 2019 Tier-A `World::locationType`/`World::mortalRealm`/
-  `World::placeCenter`/`World::isLargePlace` formulas, ported verbatim (`docs/STRUCTURES.md`),
-  deciding which of **47 place types** spawns in every 1024-block world cell — village,
-  castle, crypt, mine, vault, pyramid, temple, bandit camp, and more. A few representative
-  structure types (Tower, House, Oak tree) are rendered with their **real** hash-seeded
-  size/colour/style formulas (`hash(realm+salt)`), the same primitive the real game uses.
+- **Structures**: zero material from the 2019 `Infinite-Cubes` predecessor — every structure
+  shown is a **real, recorded 0.2.5 site** (`docs/STRUCTURES.md`), one of 267 witnesses
+  produced by literally calling the live binary's own terrain generator and name formatter
+  through `ctypes` and decoding their real output (RVAs `0x22F120`/`0x2E69E0`), cross-checked
+  to agree between the AVX2 and baseline builds. The full **37-selector native POI catalog**
+  (village, castle, crypt, dungeon, mage tower, gnoll settlement, and more — with their real
+  procedural naming grammars) is documented in full. Real name, real footprint, real position;
+  outside the ~11,000-voxel surveyed window the viewer honestly shows nothing rather than
+  fabricate a structure.
 - **Seeding**: thoroughly documented in `docs/SEEDING.md` — terrain and structures have
   **no seed parameter** at all (unlike creatures' explicit `body_seed`/`detail_seed`).
   World position itself is the seed: the same coordinates always regenerate the exact same
@@ -34,7 +37,9 @@ pipeline, with the real place-cell structure lattice overlaid on top.
 - **CHUNK X / CHUNK Z** steppers (right panel) — move between real generated chunks, the
   terrain equivalent of `cwo-cgen`'s Body/Detail seed steppers.
 - Drag to orbit, right-drag to pan, scroll to zoom, arrow keys to move chunks.
-- Minimap (right panel) — click anywhere to jump; biome-coloured, with structure dots.
+- Minimap (right panel) — click anywhere to jump; biome-coloured, with real recorded sites
+  plotted at their true position, colour-coded by family (settlement/military/dungeon/
+  ancient/nature).
 - **STRUCTURES IN VIEW** (right panel) — click an entry to focus the camera on it.
 - Toolbar: RESET / ROTATE / WIRE / GRID / STRUCTURES (toggle) / LIGHT (studio·day·dark) / SHOT.
 
@@ -43,7 +48,7 @@ pipeline, with the real place-cell structure lattice overlaid on top.
 ```
 web/              the live viewer (Three.js, Cube World pixel GUI — same toolkit as cwo-cgen)
   js/tgen.js       noise + height + biome + colour pipeline (docs/TERRAIN_PIPELINE.md)
-  js/structures.js place-cell lattice + representative structure geometry (docs/STRUCTURES.md)
+  js/structures.js real 0.2.5 POI catalog + 267-site survey data (docs/STRUCTURES.md)
   js/app.js        the 3D viewer app
 tools/
   tgen_reanchor.py 0.2.1 -> 0.2.5 RVA re-anchoring tool (see docs/VALIDATION.md)

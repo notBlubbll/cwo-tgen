@@ -230,52 +230,20 @@
     return { mesh, triangles: indices.length / 3, cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
   }
 
-  function addStructureVoxels(group, voxels, s) {
-    const positions = [], normals = [], colors = [];
-    const occ = new Set();
-    for (const [x, y, z] of voxels) occ.add(x + "|" + y + "|" + z);
-    const has = (x, y, z) => occ.has(x + "|" + y + "|" + z);
-    const FACES = [
-      [1, 0, 0, [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]]], [-1, 0, 0, [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]],
-      [0, 1, 0, [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]]], [0, -1, 0, [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]],
-      [0, 0, 1, [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]], [0, 0, -1, [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]]],
-    ];
-    let vcount = 0; const indices = [];
-    for (const [x, y, z, col] of voxels) {
-      for (const [dx, dy, dz, verts] of FACES) {
-        if (has(x + dx, y + dy, z + dz)) continue;
-        for (const v of verts) positions.push((x + v[0]) * s, (y + v[1]) * s, (z + v[2]) * s);
-        for (let k = 0; k < 4; k++) { normals.push(dx, dy, dz); colors.push(col[0], col[1], col[2]); }
-        indices.push(vcount, vcount + 1, vcount + 2, vcount, vcount + 2, vcount + 3); vcount += 4;
-      }
-    }
-    if (!positions.length) return 0;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
-    geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-    geom.setIndex(indices);
-    const mesh = new THREE.Mesh(geom, new THREE.MeshLambertMaterial({ vertexColors: true, wireframe: wireframeMode }));
-    group.add(mesh);
-    return voxels.length;
-  }
-
   function markerSprite(color, label) {
     const canvas = document.createElement("canvas");
-    canvas.width = 128; canvas.height = 48;
+    canvas.width = 208; canvas.height = 48;
     const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#05060a"; ctx.fillRect(0, 0, 128, 48);
-    ctx.fillStyle = color; ctx.fillRect(2, 2, 124, 44);
-    ctx.fillStyle = "#000"; ctx.font = "bold 16px monospace"; ctx.textAlign = "center";
-    ctx.fillText(label.toUpperCase().slice(0, 14), 64, 30);
+    ctx.fillStyle = "#05060a"; ctx.fillRect(0, 0, 208, 48);
+    ctx.fillStyle = color; ctx.fillRect(2, 2, 204, 44);
+    ctx.fillStyle = "#000"; ctx.font = "bold 15px monospace"; ctx.textAlign = "center";
+    ctx.fillText(label.toUpperCase().slice(0, 22), 104, 30);
     const tex = new THREE.CanvasTexture(canvas);
     const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false });
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(5, 1.9, 1);
+    sprite.scale.set(7.5, 1.9, 1);
     return sprite;
   }
-
-  const DETAILED_TYPES = new Set([window.Structures.PT.Tower, window.Structures.PT.House, window.Structures.PT.OldHut]);
 
   function loadChunk(cx, cz) {
     chunkX = cx; chunkZ = cz;
@@ -289,33 +257,30 @@
     const T = window.TGen, S = window.Structures;
     const CS = T.CS;
     const ox = cx * CS, oz = cz * CS;
-    const places = S.placesInRect(ox, oz, ox + CS, oz + CS);
-    let structVoxelCount = 0;
+    // Real, recorded 0.2.5 site witnesses only (see structures.js header) -- not a generator.
+    const sites = S.sitesInRect(ox, oz, ox + CS, oz + CS);
     const structNodes = [];
 
     if (showStructures) {
-      for (const p of places) {
-        const localX = (p.center[0] - ox) * VOXEL_SCALE, localZ = (p.center[1] - oz) * VOXEL_SCALE;
-        const groundHq = T.hqOf(p.center[0], p.center[1]);
+      for (const p of sites) {
+        const localX = (p.cx - ox) * VOXEL_SCALE, localZ = (p.cz - oz) * VOXEL_SCALE;
+        const groundHq = T.hqOf(p.cx, p.cz);
         const groundY = (T.quantY(groundHq) - built.baseY) * VOXEL_SCALE;
         const group = new THREE.Group();
         group.position.set(localX, groundY, localZ);
-        let detail = null;
-        if (p.type === S.PT.Tower) detail = S.generateTower(p.realm, 0, 0, 0);
-        else if (p.type === S.PT.House || p.type === S.PT.OldHut) detail = S.generateHouse(p.realm, S.biomeGuess(p.center[0], p.center[1]), -4, 0, -4);
-        else if (p.type === S.PT.Tree || p.type === S.PT.Forest || p.type === S.PT.Grove) detail = S.generateOak(p.realm >>> 0, 0, 0, 0);
-        if (detail && detail.voxels.length) {
-          structVoxelCount += addStructureVoxels(group, detail.voxels, VOXEL_SCALE * 3.2);
-        } else {
-          const box = new THREE.Mesh(
-            new THREE.BoxGeometry(1.2, 1.6, 1.2),
-            new THREE.MeshLambertMaterial({ color: p.large ? 0xa98bff : 0x47d4ff })
-          );
-          box.position.y = 0.8;
-          group.add(box);
-        }
-        const sprite = markerSprite(p.large ? "#d9b8ff" : "#8fe0ff", p.typeName);
-        sprite.position.y = 3.2;
+        // Honest footprint marker: a flat-topped slab sized to the REAL recorded bounding box
+        // (p.w x p.d), not a reconstructed building -- no voxel-accurate house/tower/castle mesh
+        // exists for this yet (see structures.js header, "What this viewer shows, precisely").
+        const w = Math.max(0.5, p.w * VOXEL_SCALE), d = Math.max(0.5, p.d * VOXEL_SCALE);
+        const colorHex = S.familyColor(p.selector);
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(w, 1.4, d),
+          new THREE.MeshLambertMaterial({ color: colorHex })
+        );
+        box.position.y = 0.7;
+        group.add(box);
+        const sprite = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), p.name);
+        sprite.position.y = Math.max(2.6, 1.4) + 1.6;
         group.add(sprite);
         modelRoot.add(group);
         structNodes.push({ group, info: p });
@@ -329,15 +294,15 @@
     orbit.desiredTarget.set(size / 2, 2, size / 2);
     orbit.targetRadius = Math.max(30, size * 1.3);
 
-    updateHUD(built, places, structVoxelCount);
-    renderStructList(places);
+    updateHUD(built, sites);
+    renderStructList(sites);
     document.getElementById("coord-x").value = cx;
     document.getElementById("coord-z").value = cz;
     drawMinimap();
     history.replaceState(null, "", `#${cx},${cz}`);
   }
 
-  function updateHUD(built, places, structVoxelCount) {
+  function updateHUD(built, sites) {
     document.getElementById("hud-title").textContent = `CHUNK (${chunkX}, ${chunkZ})`;
     const T = window.TGen;
     const ox = chunkX * T.CS, oz = chunkZ * T.CS;
@@ -346,7 +311,7 @@
     document.getElementById("info-height").textContent = `${built.minH} .. ${built.maxH}`;
     document.getElementById("info-cells").textContent = built.cells.toLocaleString();
     document.getElementById("info-tris").textContent = built.triangles.toLocaleString();
-    document.getElementById("info-structs").textContent = places.length + (structVoxelCount ? ` (${structVoxelCount} vox)` : "");
+    document.getElementById("info-structs").textContent = sites.length + (sites.length ? " (real)" : "");
 
     const bandCounts = [0, 0, 0, 0, 0, 0];
     const N = 12;
@@ -358,25 +323,30 @@
     document.getElementById("info-biome").textContent = T.BIOME_NAMES[bestI];
   }
 
-  function renderStructList(places) {
-    document.getElementById("struct-count").textContent = places.length;
+  function renderStructList(sites) {
+    const S = window.Structures;
+    document.getElementById("struct-count").textContent = sites.length;
     const el = document.getElementById("struct-detail-list");
     el.innerHTML = "";
-    if (!places.length) {
-      document.getElementById("struct-notes").textContent = "No place-cells reach this chunk.";
+    if (!sites.length) {
+      document.getElementById("struct-notes").textContent =
+        "No recorded site here. This is a real 267-site survey window (see docs/STRUCTURES.md), not a live generator — empty just means we haven't captured a site at this exact spot, not that the real game has none.";
     } else {
       document.getElementById("struct-notes").textContent =
-        "Deterministic from world position via Tier A's locationType/mortalRealm hash — no session RNG. See docs/SEEDING.md.";
+        "Real 0.2.5 site records — name, kind and footprint read live from the game binary. See docs/STRUCTURES.md.";
     }
-    for (const p of places) {
+    for (const p of sites) {
       const row = document.createElement("div");
       row.className = "struct-item";
+      const kind = S.kindOf(p.selector);
+      const kindLabel = (kind[1] && kind[1][0]) || ("KIND " + p.selector);
       row.innerHTML = `
-        <div class="row1"><span>${p.typeName}</span><span class="${p.large ? "tag large" : "tag"}">${p.large ? "LARGE" : "small"}</span></div>
-        <div class="row2"><span>cell ${p.cellX},${p.cellZ}</span><span>realm ${(p.realm >>> 0).toString(16)}</span></div>`;
+        <div class="row1"><span>${p.name}</span><span class="tag">${kindLabel}</span></div>
+        <div class="row2"><span>${Math.round(p.w)}×${Math.round(p.d)} vox</span><span>seed ${(p.nameSeed >>> 0).toString(16)}</span></div>`;
       row.addEventListener("click", () => {
-        orbit.desiredTarget.set((p.center[0] - chunkX * window.TGen.CS) * VOXEL_SCALE, 3, (p.center[1] - chunkZ * window.TGen.CS) * VOXEL_SCALE);
-        orbit.targetRadius = 14;
+        const footprint = Math.max(p.w, p.d) * VOXEL_SCALE;
+        orbit.desiredTarget.set((p.cx - chunkX * window.TGen.CS) * VOXEL_SCALE, footprint * 0.15 + 1, (p.cz - chunkZ * window.TGen.CS) * VOXEL_SCALE);
+        orbit.targetRadius = Math.max(10, footprint * 1.3);
       });
       el.appendChild(row);
     }
@@ -396,17 +366,19 @@
   function renderPlaceLegend() {
     const el = document.getElementById("struct-list");
     el.innerHTML = "";
-    const names = Object.keys(window.Structures.PT).filter((k) => k !== "None");
-    for (const n of names) {
+    for (const k of window.Structures.KINDS) {
+      const [selector, english] = k;
+      if (!english.length) continue; // selectors 0 (none) and 3 (unnamed terrain) have no display name
       const row = document.createElement("div");
       row.className = "legend-item";
       row.style.fontSize = "12px";
-      row.textContent = n.replace(/([a-z])([A-Z])/g, "$1 $2");
+      row.innerHTML = `<span class="legend-swatch" style="background:#${window.Structures.familyColor(selector).toString(16).padStart(6, "0")}"></span><span>${english[0]}</span>`;
       el.appendChild(row);
     }
   }
 
-  // ── Minimap: biome-colored overview of the surrounding 11x11 chunk area ──────────
+  // ── Minimap: biome-colored overview of the surrounding 11x11 chunk area, with every REAL
+  // recorded site plotted at its true position (not one dot per chunk) ──────────────────────
   function drawMinimap() {
     const canvas = document.getElementById("minimap");
     const ctx = canvas.getContext("2d");
@@ -424,17 +396,13 @@
       img.data[i] = (hex >> 16) & 255; img.data[i + 1] = (hex >> 8) & 255; img.data[i + 2] = hex & 255; img.data[i + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);
-    // structure dots
-    ctx.fillStyle = "#ffe08a";
-    for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++) {
-      const cx = chunkX + dx, cz = chunkZ + dz;
-      const ox = cx * T.CS, oz = cz * T.CS;
-      const places = S.placesInRect(ox, oz, ox + T.CS, oz + T.CS);
-      if (places.length) {
-        const px = Math.round(((cx - chunkX) / (2 * R) + 0.5) * W);
-        const py = Math.round(((cz - chunkZ) / (2 * R) + 0.5) * H);
-        ctx.fillRect(px - 1, py - 1, 2, 2);
-      }
+    const spanWorld = 2 * R * T.CS;
+    const ox0 = chunkX * T.CS - spanWorld / 2, oz0 = chunkZ * T.CS - spanWorld / 2;
+    for (const s of S.sitesInRect(ox0, oz0, ox0 + spanWorld, oz0 + spanWorld)) {
+      const px = Math.round(((s.cx - ox0) / spanWorld) * W);
+      const py = Math.round(((s.cz - oz0) / spanWorld) * H);
+      ctx.fillStyle = "#" + S.familyColor(s.selector).toString(16).padStart(6, "0");
+      ctx.fillRect(px - 1, py - 1, 3, 3);
     }
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
     ctx.strokeRect(W / 2 - W / (2 * R) / 2, H / 2 - H / (2 * R) / 2, W / (2 * R), H / (2 * R));
@@ -503,7 +471,12 @@
       const v = parseInt(e.target.value, 10); if (Number.isFinite(v)) loadChunk(chunkX, v);
     });
     document.getElementById("btn-rand-pos").addEventListener("click", () => {
-      loadChunk(((Math.random() * 4000) | 0) - 2000, ((Math.random() * 4000) | 0) - 2000);
+      // Biased near the real surveyed window (±9 chunks of the Irawen Village vicinity) so a
+      // random jump usually still lands somewhere with real recorded sites nearby.
+      const T = window.TGen, S = window.Structures;
+      const [sx, sz] = S.SURVEY_CENTER;
+      const homeX = Math.floor(sx / T.CS), homeZ = Math.floor(sz / T.CS);
+      loadChunk(homeX + (((Math.random() * 18) | 0) - 9), homeZ + (((Math.random() * 18) | 0) - 9));
     });
 
     window.addEventListener("keydown", (e) => {
@@ -524,8 +497,10 @@
     renderBiomeLegend();
     renderPlaceLegend();
 
+    const T = window.TGen, S = window.Structures;
+    const [sx, sz] = S.SURVEY_CENTER; // real surveyed Irawen Village vicinity — see structures.js
+    let startX = Math.floor(sx / T.CS), startZ = Math.floor(sz / T.CS);
     const hash = (location.hash || "").replace("#", "");
-    let startX = 12, startZ = -8; // a representative mixed land/water default view
     if (hash.includes(",")) {
       const [hx, hz] = hash.split(",").map((s) => parseInt(s, 10));
       if (Number.isFinite(hx) && Number.isFinite(hz)) { startX = hx; startZ = hz; }

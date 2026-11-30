@@ -499,7 +499,6 @@ html, body {
   color: var(--muted);
 }
 .struct-item .tag { color: var(--cyan); }
-.struct-item .tag.large { color: var(--purple); }
 
 .coord-row {
   display: grid;
