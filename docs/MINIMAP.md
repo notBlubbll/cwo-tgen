@@ -251,7 +251,45 @@ widget layer, not map icons — see STRUCTURES.md §1b.
 Bake job struct (queue): 0xc00-byte stride entries, sentinel 0x7fffffff at
 +0xc06c, status=2 completion signal + `_Cnd_broadcast`.
 
-## 7. Honest gaps
+## 8. The LOD system (how one bake serves every zoom)
+
+The minimap is the game's LOD showcase — one `map_tile025` per screen
+quarter, regenerated whenever the zoom level (LOD) changes:
+
+- **LOD = the tile_scale draw argument**, clamped 1..64
+  (`lod < 1 ? 1 : lod > 64 ? 64 : lod`). LOD is "world units per minimap
+  SAMPLE", so LOD 1 = finest (one sample per voxel), LOD 64 = coarsest.
+- **One sample covers a LOD x LOD square of voxels, including PARTIAL edges**
+  (`gallery_map_sample` / the stock bake): the sample's colour is the AREA
+  INTEGRAL of the physical top RGB over that square (prefix sums
+  `sum[bottom][right] - sum[bottom][left] - sum[top][right] + sum[top][left]`,
+  divided by `lod*lod`, rounded `+area/2`), and the height is the volume
+  integral `sum / (lod*lod*lod)`. This is why "a narrow structure or stand
+  cannot flicker in/out with the sampling phase" — partial coverage carries
+  fractional weight instead of popping.
+- **Grid vs crop**: the bake fills a 37x37 grid at LOD stride
+  (`MAP_GRID025`), but the native mesher CROPS 32x32 at offset (2,2)
+  (storage index (4,4)) — the extra ring absorbs the -3..+3 tile request
+  window and LOD rounding slack.
+- **Vertical**: depth 80 layers of rgb (`MAP_DEPTH025`), `base_z =
+  plain + 1 - lod` (the native top face sits one LOD unit above the layer
+  height), per-column height in LOD cells, relief clamped to **254** so the
+  byte-sized mesh vertex Z stays in range even for extreme ledges
+  (`high-low < 255 ? high-low : 254`).
+- **Zoom change = rebake**: LOD feeds `revealed_origin`'s `32*LOD` span
+  rounding and the discovery-window math; changing zoom changes the cache
+  revision window and re-bakes affected tiles (refresh job 0x4c24dd).
+- **Sliding-window economy**: origins are rounded DOWN to a multiple of 8
+  cells (`first & ~7u`) so panning by less than 8 discovery cells reuses the
+  same baked window; the clamp `0x1000000 - 64` keeps the 64-row mask
+  covering every reachable origin.
+- Main 3D world meshes are separate: terrain chunks build from 16-unit tile
+  records at full resolution (the 576-unit chunk = 36 x 36 tiles), with the
+  intratile shaping in the chunk orchestrator. LOD (the minimap's
+  area-integral) is a minimap-specific sampling regime — the viewer's
+  `minimap.html` demonstrates it 1:1 with an LOD slider.
+
+## 9. Honest gaps
 
 1. The exact per-field meaning INSIDE a filled `terrain_icons[24]` record
    beyond the reset defaults (the reset is decompiled; the REFILL path is

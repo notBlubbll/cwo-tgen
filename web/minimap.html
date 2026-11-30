@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CWO-TGEN — Minimap Renderer (LOD + icons + fog)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #05060a; color: #d8dde8; font-family: "Courier New", monospace; }
+  header { padding: 14px 18px 10px; border-bottom: 1px solid #232735; display: flex; align-items: baseline; gap: 14px; }
+  header h1 { margin: 0; font-size: 20px; letter-spacing: 2px; color: #f5b942; }
+  header .sub { color: #53d3e0; font-size: 11px; letter-spacing: 1px; }
+  main { display: grid; grid-template-columns: 280px 1fr 300px; gap: 14px; padding: 14px 18px; }
+  .panel { background: #0a0c14; border: 1px solid #232735; border-radius: 8px; padding: 12px; }
+  .panel h2 { margin: 0 0 10px; font-size: 12px; letter-spacing: 1.5px; color: #f5b942; }
+  label { display: block; font-size: 11px; color: #8a93a8; margin: 10px 0 4px; }
+  input[type=range] { width: 100%; }
+  input[type=number] { width: 100%; background: #05060a; color: #53d3e0; border: 1px solid #232735; border-radius: 4px; padding: 4px 6px; font-family: inherit; }
+  button { background: #05060a; color: #d8dde8; border: 1px solid #3a4152; border-radius: 4px; padding: 4px 10px; font-family: inherit; cursor: pointer; font-size: 11px; }
+  button.active { border-color: #f5b942; color: #f5b942; }
+  canvas#map { width: 100%; aspect-ratio: 1; background: #10131c; border: 1px solid #232735; border-radius: 6px; image-rendering: pixelated; cursor: crosshair; }
+  .kv { display: flex; justify-content: space-between; font-size: 11px; margin: 3px 0; }
+  .kv b { color: #8a93a8; font-weight: normal; }
+  .kv span { color: #53d3e0; }
+  .note { font-size: 10px; color: #66708a; line-height: 1.5; margin-top: 10px; }
+  .toggle-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MINIMAP RENDERER</h1>
+  <span class="sub">LOD AREA-INTEGRAL SAMPLING 1:1 (FUN_1804a1ce0/gallery_map_sample) · FOG 0x208 MASK MODEL · REAL SITE ICONS</span>
+</header>
+<main>
+  <div class="panel">
+    <h2>VIEW</h2>
+    <label>Centre X (world units)</label><input type="number" id="cx" value="2147486720">
+    <label>Centre Z (world units)</label><input type="number" id="cz" value="2147486720">
+    <label>LOD — world units per sample (<span id="lodval">16</span>)</label>
+    <input type="range" id="lod" min="1" max="64" value="16" step="1">
+    <label>Span — samples per side (<span id="spanval">192</span>)</label>
+    <input type="range" id="span" min="48" max="320" value="192" step="16">
+    <div class="toggle-row">
+      <button id="t-icons" class="active">ICONS</button>
+      <button id="t-fog">FOG MASK</button>
+      <button id="t-grid" class="active">DISCO GRID</button>
+    </div>
+    <button id="go" style="margin-top:10px;width:100%">RENDER</button>
+    <div class="note">Sampling = the real bake mechanic: every sample integrates the LOD×LOD
+    world square (partial edges carry fractional coverage, so narrow features never pop).
+    Colour palette indicative (decompiled pair constants inform brightness; in-game atlas
+    colours pending). Icons = the real 267-site 0.2.5 survey.</div>
+  </div>
+  <div class="panel">
+    <h2>MAP SOURCE</h2>
+    <canvas id="map" width="384" height="384"></canvas>
+  </div>
+  <div class="panel">
+    <h2>CURSOR / CACHE</h2>
+    <div class="kv"><b>cursor (units)</b><span id="c-xy">-</span></div>
+    <div class="kv"><b>discovery cell (256u)</b><span id="c-disco">-</span></div>
+    <div class="kv"><b>row bit</b><span id="c-bit">rows[y&amp;63] bit x&amp;63</span></div>
+    <div class="kv"><b>cache revision</b><span id="c-rev">-</span></div>
+    <div class="kv"><b>LOD span (32·LOD)</b><span id="c-span">-</span></div>
+    <div class="kv"><b>window origin (&amp;~7)</b><span id="c-orig">-</span></div>
+    <h2 style="margin-top:14px">ICONS HERE</h2>
+    <div id="c-icons" class="note">- move the cursor over the map -</div>
+  </div>
+</main>
+<script src="js/tgen.js"></script>
+<script src="js/structures.js"></script>
+<script src="js/places2019.js"></script>
+<script>
+(function () {
+  "use strict";
+  const T = window.TGen, S = window.Structures, P = window.Places2019;
+  const cv = document.getElementById("map"), ctx2d = cv.getContext("2d");
+  const img = ctx2d.createImageData(cv.width, cv.height);
+  let showIcons = true, showFog = false, showDisco = true;
+  let cursor = null;
+
+  const $ = id => document.getElementById(id);
+
+  // ---- Palette (indicative; brightness informed by the decompiled pair constants:
+  // land pairs (0,180)/(255,320), ocean override (220,235)+320, snow %0x37+200 grays).
+  function sampleColor(h, k, marine) {
+    if (T.isWaterClass(k)) {
+      const d = Math.max(0, Math.min(1, (500 - h) / 100));
+      return [30 + 40 * (1 - d), 90 + 60 * (1 - d), 160 + 60 * (1 - d)];
+    }
+    const t = Math.max(0, Math.min(1, (h - 500) / 300));
+    if (h > 760) return [225, 228, 235];                 // snowpeak band
+    if (t < 0.10) return [206, 197, 150];                // beach/sand band
+    const moist = Math.max(0, Math.min(1, marine));
+    const r = 96 - 26 * moist, g = 128 + 22 * moist, b = 62 + 8 * moist;
+    const shade = 0.8 + 0.2 * t;
+    return [r * shade, g * shade, b * shade];
+  }
+
+  // ---- THE REAL SAMPLING MECHANIC: area integral over the LOD x LOD square with
+  // partial-edge fractional coverage (gallery_map_sample's exact weight shape,
+  // LINEAR area weights, applied to tileGround records + class-majority tint).
+  function sampleIntegral(x0, z0, lod) {
+    // tile domain: 16-unit tiles; the square spans lod/16 tiles
+    let sum = 0, wsum = 0, waterW = 0;
+    const tx0 = Math.floor(x0 / 16), tx1 = Math.floor((x0 + lod) / 16);
+    const tz0 = Math.floor(z0 / 16), tz1 = Math.floor((z0 + lod) / 16);
+    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
+      const ovx = Math.min(tx * 16 + 16, x0 + lod) - Math.max(tx * 16, x0);
+      const ovz = Math.min(tz * 16 + 16, z0 + lod) - Math.max(tz * 16, z0);
+      if (ovx <= 0 || ovz <= 0) continue;
+      const w = ovx * ovz;                                // linear area weight (the real integral)
+      const r = T.tileRec(tx, tz);
+      sum += w * T.tileGround(tx, tz);
+      wsum += w;
+      if (T.isWaterClass(r.k)) waterW += w;
+    }
+    const h = wsum > 0 ? sum / wsum : 400;
+    return { h, water: wsum > 0 ? waterW / wsum : 1, marine: T.zoneAt(Math.floor(x0 / 16), Math.floor(z0 / 16)) };
+  }
+
+  function render() {
+    const cxw = parseInt($("cx").value, 10) || 0, czw = parseInt($("cz").value, 10) || 0;
+    const lod = parseInt($("lod").value, 10), span = parseInt($("span").value, 10);
+    $("lodval").textContent = lod; $("spanval").textContent = span;
+    const W = cv.width, step = span / W;
+    const d = img.data;
+    const discoCells = new Set();
+    for (let py = 0; py < W; py++) {
+      for (let px = 0; px < W; px++) {
+        const x0 = cxw + (px - W / 2) * step * lod;
+        const z0 = czw + (py - W / 2) * step * lod;
+        const smp = sampleIntegral(x0, z0, Math.max(1, Math.round(step * lod)));
+        let c = sampleColor(smp.h, smp.water >= 0.5 ? 0xd : 0, smp.marine);
+        let [r, g, b] = c;
+        // fog model: the 0x208 discovery mask — cells OUTSIDE the revealed window dark
+        const dcx = Math.floor(x0 / 256), dcz = Math.floor(z0 / 256);
+        discoCells.add(dcx + "," + dcz);
+        if (showFog) {
+          const reveal = (Math.abs(dcx * 256 - cxw) < 1536 && Math.abs(dcz * 256 - czw) < 1536);
+          if (!reveal) { r = Math.round(r * 0.22); g = Math.round(g * 0.22); b = Math.round(b * 0.3); }
+        }
+        const o = (py * W + px) * 4;
+        d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
+      }
+    }
+    ctx2d.putImageData(img, 0, 0);
+
+    // discovery grid overlay (256u cells)
+    if (showDisco) {
+      ctx2d.strokeStyle = "rgba(255,255,255,0.06)";
+      const cellPx = 256 / (step * lod);
+      if (cellPx > 6) {
+        const offX = ((cxw % 256) / 256) * cellPx, offZ = ((czw % 256) / 256) * cellPx;
+        for (let x = (W / 2 % cellPx) - offX; x < W; x += cellPx) {
+          ctx2d.beginPath(); ctx2d.moveTo(x, 0); ctx2d.lineTo(x, W); ctx2d.stroke();
+        }
+        for (let y = (W / 2 % cellPx) - offZ; y < W; y += cellPx) {
+          ctx2d.beginPath(); ctx2d.moveTo(0, y); ctx2d.lineTo(W, y); ctx2d.stroke();
+        }
+      }
+    }
+
+    // icons: the real 267-site survey (+ generated places census), clipped to view
+    if (showIcons) {
+      const wx0 = cxw - W / 2 * step * lod, wz0 = czw - W / 2 * step * lod;
+      const wx1 = cxw + W / 2 * step * lod, wz1 = czw + W / 2 * step * lod;
+      const sites = S.sitesInRect(wx0, wz0, wx1, wz1);
+      for (const p of sites) {
+        const ix = (p.cx - wx0) / (step * lod), iy = (p.cz - wz0) / (step * lod);
+        const col = "#" + S.familyColor(p.selector).toString(16).padStart(6, "0");
+        ctx2d.fillStyle = col;
+        ctx2d.fillRect(ix - 3, iy - 3, 6, 6);
+        ctx2d.strokeStyle = "rgba(0,0,0,0.7)"; ctx2d.strokeRect(ix - 3.5, iy - 3.5, 7, 7);
+      }
+      // generated places (the REAL decision chain) as hollow squares
+      const pcx0 = Math.floor(wx0 / 1024) - 1, pcx1 = Math.floor(wx1 / 1024) + 1;
+      const pcz0 = Math.floor(wz0 / 1024) - 1, pcz1 = Math.floor(wz1 / 1024) + 1;
+      const env = P.defaultEnv();
+      for (let cy = pcz0; cy <= pcz1; cy++) for (let cx = pcx0; cx <= pcx1; cx++) {
+        const s = P.placeAt ? P.placeAt(cx * 1024 + 512, cy * 1024 + 512, env) : null;
+        if (!s || !s.type || s.type === P.PLACE.NONE) continue;
+        const ix = (s.center.x - wx0) / (step * lod), iy = (s.center.y - wz0) / (step * lod);
+        if (ix < 0 || iy < 0 || ix > W || iy > W) continue;
+        ctx2d.strokeStyle = "rgba(245,185,66,0.8)";
+        ctx2d.strokeRect(ix - 4, iy - 4, 8, 8);
+      }
+    }
+
+    // cursor marker + inspector
+    if (cursor) {
+      const step2 = span / W;
+      const ix = W / 2 + (cursor.x - cxw) / (step2 * lod);
+      const iy = W / 2 + (cursor.z - czw) / (step2 * lod);
+      ctx2d.strokeStyle = "#fff"; ctx2d.strokeRect(ix - 5, iy - 5, 10, 10);
+      const dcx = Math.floor(cursor.x / 256), dcz = Math.floor(cursor.z / 256);
+      $("c-xy").textContent = cursor.x + ", " + cursor.z;
+      $("c-disco").textContent = dcx + ", " + dcz;
+      $("c-bit").textContent = "rows[" + (dcz & 63) + "] bit " + (dcx & 63);
+      const rev = "0x" + ((BigInt(1) << 62n) | (BigInt(dcz & 0xffffff) << 24n) | BigInt(dcx & 0xffffff)).toString(16);
+      $("c-rev").textContent = rev;
+      $("c-span").textContent = (32 * lod) + " units";
+      const orig = ((dcx >> 3) << 3);
+      $("c-orig").textContent = orig + ", " + ((dcz >> 3) << 3);
+      // icons near cursor
+      const near = S.sitesInRect(cursor.x - 400, cursor.z - 400, cursor.x + 400, cursor.z + 400);
+      $("c-icons").innerHTML = near.length
+        ? near.map(p => "<div>" + p.name + " <span style='color:#53d3e0'>sel " + p.selector + "</span></div>").join("")
+        : "no recorded site within 400 units";
+    }
+  }
+
+  cv.addEventListener("mousemove", e => {
+    const r = cv.getBoundingClientRect();
+    const lod = parseInt($("lod").value, 10), span = parseInt($("span").value, 10);
+    const W = cv.width;
+    const cxw = parseInt($("cx").value, 10) || 0, czw = parseInt($("cz").value, 10) || 0;
+    const step = span / W;
+    cursor = {
+      x: Math.round(cxw + (e.offsetX / r.width * W - W / 2) * step * lod),
+      z: Math.round(czw + (e.offsetY / r.height * W - W / 2) * step * lod),
+    };
+    render();
+  });
+
+  const wireToggle = (id, get, set) => $(id).addEventListener("click", () => {
+    set(!get()); $(id).classList.toggle("active", get()); render();
+  });
+  wireToggle("t-icons", () => showIcons, v => showIcons = v);
+  wireToggle("t-fog", () => showFog, v => showFog = v);
+  wireToggle("t-grid", () => showDisco, v => showDisco = v);
+  $("go").addEventListener("click", render);
+  $("lod").addEventListener("input", render);
+  $("span").addEventListener("input", render);
+  $("cx").addEventListener("change", render);
+  $("cz").addEventListener("change", render);
+
+  T.clearCaches();
+  render();
+})();
+</script>
+</body>
+</html>
