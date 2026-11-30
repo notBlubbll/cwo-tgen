@@ -291,9 +291,6 @@
     addVoxReal(modelRoot, vox, VSCALE, wireframeMode);
     let topY = 1, spanXZ = 6;
     for (const v of vox) { if (v.y > topY) topY = v.y; spanXZ = Math.max(spanXZ, Math.abs(v.x) * 2, Math.abs(v.z) * 2); }
-    const label = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), english[0]);
-    label.position.y = (topY + 2) * VSCALE + 1.2;
-    modelRoot.add(label);
     scene.add(modelRoot);
     gridHelper.visible = showGrid;
     const heightScene = topY * VSCALE;

@@ -487,16 +487,17 @@
       modelRoot.add(structMesh);
       structNodes.push({ info: { name: structCount + " real cell records", real: true } });
 
-      // LAYER 2 — SURVEY WITNESSES (267 recorded 0.2.5 site records): name plaque at
-      // ground level, so real recorded sites stay visible alongside generated places.
+      // LAYER 2 — SURVEY WITNESSES (267 recorded 0.2.5 site records): a small voxel
+      // PIN at ground level (NOT a map-icon sprite — a minimal corner post marker).
       for (const p of sites) {
         const localX = (p.cx - ox) * VOXEL_SCALE, localZ = (p.cz - oz) * VOXEL_SCALE;
         const groundHq = Math.round(T.heightRaw(p.cx, p.cz));
         const groundY = (groundHq - built.baseY) * VOXEL_SCALE;
-        const colorHex = S.familyColor(p.selector);
-        const sprite = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), p.name, true);
-        sprite.position.set(localX, groundY + 0.8, localZ);
-        modelRoot.add(sprite);
+        const unit2 = new THREE.BoxGeometry(1, 1, 1);
+        const pin = new THREE.Mesh(unit2, new THREE.MeshLambertMaterial({ color: 0xf5b942 }));
+        pin.scale.set(1.2 * VOXEL_SCALE, 6 * VOXEL_SCALE, 1.2 * VOXEL_SCALE);
+        pin.position.set(localX, groundY + 3 * VOXEL_SCALE, localZ);
+        modelRoot.add(pin);
       }
     }
 
