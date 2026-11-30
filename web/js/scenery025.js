@@ -154,17 +154,27 @@
       }
     }
   }
-  function branch(s, px, py, pz, dxN, dyN, dzN, count, radius, palette) {
+  function branch(s, px, py, pz, dxN, dyN, dzN, count, firstR, lastR, palette) {
+    // verbatim buildBranch (2019 LandmarkBuilder): a sphere per step, radius
+    // (1-progress)*firstR + progress*lastR. Position components accumulate in
+    // FIXED-POINT but every sphere writes at INT coords (source: (int)position[n]).
     let x = px, y = py, z = pz;
     for (let step = 0; step < count; step++) {
-      s.voxel(Math.trunc(x), Math.trunc(y), Math.trunc(z),
-        s.woodAt(palette, Math.trunc(x), Math.trunc(y), Math.trunc(z)), 5, false);
-      x += dxN; y += dyN; z += dzN * (step / Math.max(1, count - 1));
-      radius *= 1; // verbatim: branch keeps radius (stepped spheres in 2019; dots here)
+      const progress = count > 1 ? step / (count - 1) : 0;
+      const r = (1 - progress) * firstR + progress * lastR;
+      const cx = Math.round(x), cy = Math.round(y), cz = Math.round(z);
+      const ri = Math.floor(r) + 1;
+      for (let i = -ri; i <= ri; i++) for (let j = -ri; j <= ri; j++) for (let k = -ri; k <= ri; k++) {
+        if (i * i + j * j + k * k > r * r) continue;
+        s.voxel(cx + i, cy + j, cz + k,
+          s.woodAt(palette, cx + i, cy + j, cz + k), 5, false);
+      }
+      x += dxN; y += dyN; z += dzN;
     }
-    return { x, y, z };
+    return { x: Math.round(x), y: Math.round(y), z: Math.round(z) };
   }
   function crown(s, px, py, pz, r, v, palette) {
+    px = Math.round(px); py = Math.round(py); pz = Math.round(pz);
     const bound = Math.floor(r + 0.5) + 1;
     for (let i = -bound; i <= bound; i++) for (let j = -bound; j <= bound; j++) {
       const dx = (i + 0.5) / r, dy = (j + 0.5) / r;
@@ -191,10 +201,10 @@
     const pig = broadleafPigment(wx, wy, temp, humidity);
     const r = Math.max(1, width * 0.1), root = Math.max(1, r * 0.75);
     if (!stump) trunk(s, x, y, z, h, r, r * 0.8, palette);
-    branch(s, x + 1, y, z + 1, 1, 0, -1, Math.trunc(2 * r), root, palette);
-    branch(s, x, y, z + 1, -1, 0, -1, Math.trunc(2 * r), root, palette);
-    branch(s, x, y + 1, z + 1, 0, 1, -1, Math.trunc(2 * r), root, palette);
-    branch(s, x, y, z + 1, 0, -1, -1, Math.trunc(2 * r), root, palette);
+    branch(s, x + 1, y, z + 1, 1, 0, -1, Math.trunc(2 * r), root, root, palette);
+    branch(s, x, y, z + 1, -1, 0, -1, Math.trunc(2 * r), root, root, palette);
+    branch(s, x, y + 1, z + 1, 0, 1, -1, Math.trunc(2 * r), root, root, palette);
+    branch(s, x, y, z + 1, 0, -1, -1, Math.trunc(2 * r), root, root, palette);
     if (stump) { trunk(s, x, y, z, Math.trunc(r + 1), r, r, palette); return; }
     const n = h >= 51 ? 10 : (width > 30 ? 8 : 5);
     const ends = [{ x, y, z: z + h }];
@@ -204,7 +214,7 @@
       const dx = Math.cos(angle), dy = Math.sin(angle);
       const scale = 1 / Math.sqrt(1 + dx * dx + dy * dy);
       ends.push(branch(s, x, y, z + Math.trunc(h / 2) + Math.trunc(k * (h / 2) / (n - 1)),
-        dx * scale, dy * scale, scale, Math.min(15, Math.trunc(width / 2)), Math.max(1, r * 0.5), palette));
+        dx * scale, dy * scale, scale, Math.min(15, Math.trunc(width / 2)), Math.max(1, r * 0.5), Math.max(1, r * 0.5), palette));
     }
     const ratio = (temp < 0.7 || humidity >= 0.3) ? unit(cursor++) * 0.35 + 0.35 : 0.15;
     const radius = width * 0.5 * 0.75;
@@ -265,17 +275,17 @@
     const seed = mix(u32(Math.imul(u32(x), XP) + Math.imul(u32(y), YP)) + 0x522bb191);
     const radius = Math.max(1, width * 0.05), root = Math.max(1, radius * 0.75);
     trunk(s, x, y, z, height, radius, radius, palette);
-    branch(s, x + 1, y, z, 1, 0, -1, Math.trunc(2 * radius), root, palette);
-    branch(s, x, y, z, -1, 0, -1, Math.trunc(2 * radius), root, palette);
-    branch(s, x, y + 1, z, 0, 1, -1, Math.trunc(2 * radius), root, palette);
-    branch(s, x, y, z, 0, -1, -1, Math.trunc(2 * radius), root, palette);
+    branch(s, x + 1, y, z, 1, 0, -1, Math.trunc(2 * radius), root, root, palette);
+    branch(s, x, y, z, -1, 0, -1, Math.trunc(2 * radius), root, root, palette);
+    branch(s, x, y + 1, z, 0, 1, -1, Math.trunc(2 * radius), root, root, palette);
+    branch(s, x, y, z, 0, -1, -1, Math.trunc(2 * radius), root, root, palette);
     const ends = [{ x, y, z: z + height }];
     const half = Math.trunc(height / 2), steps = Math.trunc(width / 3);
     for (let j = 0; j < 5; j++) {
       const a = unit(u32(seed + j)) * 6.2831854820251465;
       const dx = Math.cos(a), dy = Math.sin(a);
       const start = z + half + Math.trunc((j * half) / 4);
-      ends.push(branch(s, x, y, start, dx, dy, 0.5, steps, radius * 0.6, palette));
+      ends.push(branch(s, x, y, start, dx, dy, 0.5, steps, radius * 0.6, radius * 0.6, palette));
     }
     // crowns: lo/hi from the birch palette (blue-white for snowy birch)
     const lo = [0, 180, 100], hi = [255, 320, 0];
