@@ -470,10 +470,18 @@
     return null;
   }
   function heightRaw(x, z) {
+    // REAL WORLD SURFACE (full parity, 2026-11-30): the actual game's World::height
+    // chain (2019 sources, 1:1 ported in js/world2019.js) — biomes/climate/roads/
+    // rivers/lava/poison/cliffs/sand/hills + place flattening. Converted to the
+    // viewer's raw scale: sea level 0 (game) -> 500 (viewer), levels -256..+450 ->
+    // 244..950. Places flatten natively (area influence -> target level).
+    if (global.World2019) {
+      const level = global.World2019.height(x, z, 0);
+      return SEA + level;
+    }
+    // fallback (world2019.js absent): coarse record blend
     const flat = flatAt(x, z);
     if (flat !== null) return flat;
-    // 2-tile window centred on the point, coverage^2 weights (the b110/decompile
-    // sampler loop shape: overlap products, squared, normalized)
     const gx = Math.floor((x - 16) / 16), gz = Math.floor((z - 16) / 16);
     let sum = 0, wsum = 0;
     for (let tz = gz; tz <= gz + 2; tz++) for (let tx = gx; tx <= gx + 2; tx++) {

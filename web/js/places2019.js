@@ -72,30 +72,45 @@
   function floorDivide(a, b) { return Math.floor(a / b); }
 
   // ---- Placement decisions (WorldPlaces.cpp / World.h / GeometryWorld.cpp, 1:1) --
-
-  // One cell-pair in two is large; pairs on the diagonal lattice (x/2 + y/2*5) % 7 == 1 always.
+  // cell caches: placement decisions are per-CELL; the surface sampler re-queries
+  // them millions of times at voxel pitch.
+  const LP_CACHE = new Map();
   function isLargePlaceAlways(x, y) {
     return ((((floorDivide(x, 2) + floorDivide(y, 2) * 5) % 7) + 7) % 7) === 1;
   }
   function isLargePlace(x, y) {
-    if ((fastRandom(floorDivide(x, 2) + 3776829, floorDivide(y, 2)) & 1) === 0) return true;
-    return isLargePlaceAlways(x, y);
+    const key = x + "," + y;
+    let v = LP_CACHE.get(key);
+    if (v !== undefined) return v;
+    if ((fastRandom(floorDivide(x, 2) + 3776829, floorDivide(y, 2)) & 1) === 0) v = true;
+    else v = isLargePlaceAlways(x, y);
+    if (LP_CACHE.size > 60000) LP_CACHE.clear();
+    LP_CACHE.set(key, v);
+    return v;
   }
 
+  const PC_CACHE = new Map();
   // Site centre: hash-jittered inside the place cell (World.h, verbatim ranges).
   function placeCenter(x, y, large) {
-    if (x === 0 && y === 0) return { x: BLOCKS_PER_PLACE / 2, y: BLOCKS_PER_PLACE / 2 };
-    if (large) {
+    const key = x + "," + y + "," + (large ? 1 : 0);
+    let v = PC_CACHE.get(key);
+    if (v !== undefined) return v;
+    if (x === 0 && y === 0) v = { x: BLOCKS_PER_PLACE / 2, y: BLOCKS_PER_PLACE / 2 };
+    else if (large) {
       x = floorDivide(x, 2) * 2; y = floorDivide(y, 2) * 2;
-      return {
+      v = {
         x: (fastRandom(x + 502572, y) % 984) + 532 + x * BLOCKS_PER_PLACE,
         y: (fastRandom(x + 2561335, y) % 984) + 532 + y * BLOCKS_PER_PLACE,
       };
+    } else {
+      v = {
+        x: (fastRandom(x + 502572, y) % 460) + 282 + x * BLOCKS_PER_PLACE,
+        y: (fastRandom(x + 2561335, y) % 460) + 282 + y * BLOCKS_PER_PLACE,
+      };
     }
-    return {
-      x: (fastRandom(x + 502572, y) % 460) + 282 + x * BLOCKS_PER_PLACE,
-      y: (fastRandom(x + 2561335, y) % 460) + 282 + y * BLOCKS_PER_PLACE,
-    };
+    if (PC_CACHE.size > 60000) PC_CACHE.clear();
+    PC_CACHE.set(key, v);
+    return v;
   }
   function placeSquaredDistance(center, x, y) {
     const dx = x - center.x, dy = y - center.y;
@@ -167,10 +182,14 @@
   function defaultEnv() {
     const T = global.TGen;
     return {
-      // viewer-estimate biome id in 0..5 (Ocean, Beach, Grassland, Forest, Highland, Snowpeak)
+      // viewer-estimate biome id in 0..5 (Ocean, Beach, Grassland, Forest, Highland, Snowpeak).
+      // IMPORTANT: uses the PURE tile macro (macroHeightTile), NOT heightRaw/hqOf —
+      // heightRaw re-enters World2019.height which calls locationType => infinite
+      // recursion if the adapter went through the full surface.
       biomeAt(x, y) {
         if (!T) return 2;
-        return T.biomeAt(T.hqOf(x, y));
+        const hq = Math.round(T.macroHeightTile(Math.floor(x / 16), Math.floor(y / 16)));
+        return T.biomeAt(hq);
       },
       // marine/elevation estimate 0..100 (2019 thresholds: 10 / 50)
       marineAt(x, y) {

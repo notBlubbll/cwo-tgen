@@ -151,120 +151,98 @@
     modelRoot = null;
   }
 
-  // ── Chunk meshing: blocky flat-top-quad + step-wall style (matches the game's voxel
-  // layer lattice, same approach as the validated voxelworld.html) ──────────────────
+  // ── Chunk meshing: TRUE 1x-voxel heightfield over one game ZONE (BlocksPerZone = 64,
+  // WorldLayout.h — the actual zone unit Zone::generate operates on). Integer voxel
+  // heights (the game's columns are floor(level)); smooth vertex normals; flat water
+  // surface at sea level; feature tiles as objects. ─────────────────────────────────
+  const BPZ = 64; // BlocksPerZone (WorldLayout.h, verbatim)
   function buildChunkMesh(cx, cz) {
     const T = window.TGen;
-    const CS = T.CS, SAMPLE0 = T.SAMPLE0;
-    const ox = cx * CS, oz = cz * CS;
-    const N = 37;
-    const H = new Float32Array(N * N), Q = new Int32Array(N * N), C = new Float32Array(N * N * 3);
+    const ox = cx * BPZ, oz = cz * BPZ;
+    const N = BPZ + 1; // 65x65 samples at pitch 1 (inclusive edges)
+    const H = new Int32Array(N * N), C = new Float32Array(N * N * 3);
     let minH = Infinity, maxH = -Infinity, landN = 0;
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-      const wx = ox + SAMPLE0 + i * 16, wz = oz + SAMPLE0 + j * 16;
-      const hq = T.hqOf(wx, wz);
+      const wx = ox + i, wz = oz + j;
+      const hq = Math.round(T.heightRaw(wx, wz)); // integer voxel height (floor(level))
       const q = j * N + i;
-      H[q] = hq; Q[q] = T.quantY(hq);
+      H[q] = hq;
       minH = Math.min(minH, hq); maxH = Math.max(maxH, hq);
       if (hq > T.SEA) landN++;
       const col = hq <= T.SEA ? T.waterCol(hq, T.waterCov(wx, wz)) : T.landCol(hq, wx, wz);
       C[q * 3] = col[0]; C[q * 3 + 1] = col[1]; C[q * 3 + 2] = col[2];
     }
 
-    // Re-base Y to the chunk's own lowest quantized layer so the mesh sits near scene
-    // y=0 regardless of the raw world height (400..1800) — purely a viewer convenience,
-    // does not affect any generation math above.
-    let baseY = Infinity;
-    for (let q = 0; q < N * N; q++) baseY = Math.min(baseY, Q[q]);
-    baseY = Math.floor(baseY / 16) * 16;
+    // Re-base Y to the zone's own lowest voxel so the mesh sits near scene y=0 —
+    // purely a viewer convenience, does not affect any generation math above.
+    const baseY = minH;
 
-    const positions = [], normals = [], colors = [];
+    const positions = [], colors = [], indices = [];
     const s = VOXEL_SCALE;
-    const top = (x0, z0, x1, z1, y, r, g, b) => {
-      positions.push(x0 * s, y * s, z0 * s, x0 * s, y * s, z1 * s, x1 * s, y * s, z1 * s, x1 * s, y * s, z0 * s);
-      for (let k = 0; k < 4; k++) { normals.push(0, 1, 0); colors.push(r, g, b); }
-    };
-    const wallX = (x, z0, z1, lo, hi, r, g, b) => {
-      const k = 0.55;
-      positions.push(x * s, lo * s, z0 * s, x * s, hi * s, z0 * s, x * s, hi * s, z1 * s, x * s, lo * s, z1 * s);
-      colors.push(r * k, g * k, b * k, r, g, b, r, g, b, r * k, g * k, b * k);
-      for (let k2 = 0; k2 < 4; k2++) normals.push(1, 0, 0);
-    };
-    const wallZ = (z, x0, x1, lo, hi, r, g, b) => {
-      const k = 0.55;
-      positions.push(x0 * s, lo * s, z * s, x1 * s, lo * s, z * s, x1 * s, hi * s, z * s, x0 * s, hi * s, z * s);
-      colors.push(r * k, g * k, b * k, r * k, g * k, b * k, r, g, b, r, g, b);
-      for (let k2 = 0; k2 < 4; k2++) normals.push(0, 0, 1);
-    };
-    const indices = [];
-    let vcount = 0;
-    const pushQuad = () => { indices.push(vcount, vcount + 1, vcount + 2, vcount, vcount + 2, vcount + 3); vcount += 4; };
-
-    const cx0 = SAMPLE0, cz0 = SAMPLE0;
-    for (let j = 0; j < N - 1; j++) for (let i = 0; i < N - 1; i++) {
-      const q = j * N + i, y = Q[q] - baseY;
-      const r = C[q * 3], g = C[q * 3 + 1], b = C[q * 3 + 2];
-      const x0 = cx0 + i * 16, z0 = cz0 + j * 16;
-      top(x0, z0, x0 + 16, z0 + 16, y, r, g, b); pushQuad();
-      const qr = Q[q + 1] - baseY;
-      if (qr !== y) {
-        const lo = Math.min(y, qr), hi = Math.max(y, qr);
-        const c = (Q[q + 1] - baseY) > y ? q + 1 : q;
-        wallX(x0 + 16, z0, z0 + 16, lo, hi, C[c * 3], C[c * 3 + 1], C[c * 3 + 2]); pushQuad();
-      }
-      const qd = Q[q + N] - baseY;
-      if (qd !== y) {
-        const lo = Math.min(y, qd), hi = Math.max(y, qd);
-        const c = (Q[q + N] - baseY) > y ? q + N : q;
-        wallZ(z0 + 16, x0, x0 + 16, lo, hi, C[c * 3], C[c * 3 + 1], C[c * 3 + 2]); pushQuad();
-      }
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const q = j * N + i;
+      positions.push(i * s, (H[q] - baseY) * s, j * s);
+      colors.push(C[q * 3], C[q * 3 + 1], C[q * 3 + 2]);
     }
-
+    for (let j = 0; j < N - 1; j++) for (let i = 0; i < N - 1; i++) {
+      const a = j * N + i, b = a + 1, c = a + N, d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
     const geom = new THREE.BufferGeometry();
     geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
     geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
     geom.setIndex(indices);
+    geom.computeVertexNormals(); // smooth slope shading (voxel-gradient lighting)
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, wireframe: wireframeMode });
     const mesh = new THREE.Mesh(geom, mat);
 
+    // WATER SURFACE: the game renders water voxels topping out at sea level; a
+    // transparent plane at SEA across the zone reads the same.
+    const waterGeom = new THREE.PlaneGeometry(BPZ * s, BPZ * s);
+    const waterMesh = new THREE.Mesh(waterGeom, new THREE.MeshLambertMaterial({
+      color: 0x2a4a8a, transparent: true, opacity: 0.62, depthWrite: false,
+    }));
+    waterMesh.rotation.x = -Math.PI / 2;
+    waterMesh.position.set(BPZ * s / 2, (T.SEA - baseY + 0.15) * s, BPZ * s / 2);
+    waterMesh.userData.isWater = true;
+    mesh.add(waterMesh);
+
     // FEATURE OBJECTS (the real meaning of class 0xe): a feature tile's record
     // h marks the TOP of the occupying tree/rock, not ground. Render the feature
-    // as an object: trunk to ~45% of the occupancy, canopy blob to the top.
-    // Shared unit geometry; per-tile boxes (heuristic silhouette, real marker/
-    // heights/positions; the 2019 PlantBuilder/BuildingOak voxel recipes remain
-    // the documented next step for exact species silhouettes).
+    // as an object at voxel proportions: trunk ~2 voxels, canopy per occupancy.
+    // Heuristic silhouette with real marker/heights/positions (2019 PlantBuilder
+    // recipes use zone-seeded srand + non-deterministic rand(); exact species
+    // silhouettes would need that emulation — documented gap).
     const feats = new THREE.Group();
     const unit = new THREE.BoxGeometry(1, 1, 1);
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6e553c });
     const leafMat = new THREE.MeshLambertMaterial({ color: 0x407a38 });
     const rockMat = new THREE.MeshLambertMaterial({ color: 0x7f7f7f });
-    for (let tz = Math.floor((oz + SAMPLE0) / 16); tz <= Math.floor((oz + CS - SAMPLE0) / 16); tz++)
-      for (let tx = Math.floor((ox + SAMPLE0) / 16); tx <= Math.floor((ox + CS - SAMPLE0) / 16); tx++) {
-        const f = T.featureAt(tx * 16 + 8, tz * 16 + 8);
-        if (!f) continue;
-        const hgt = f.top - f.base;                       // occupancy height (real)
-        const gx = (tx * 16 + 8 - ox) * s, gz = (tz * 16 + 8 - oz) * s;
-        const gy = (f.base - baseY) * s;                  // ground under the feature
-        if (f.kind === "tree") {
-          const trunkH = Math.max(2, hgt * 0.45);
-          const trunk = new THREE.Mesh(unit, trunkMat);
-          trunk.scale.set(3 * s, trunkH * s, 3 * s);
-          trunk.position.set(gx, gy + trunkH * s / 2, gz);
-          feats.add(trunk);
-          const canopyR = hgt * 0.38;
-          const canopy = new THREE.Mesh(unit, leafMat);
-          canopy.scale.set(canopyR * 2.4 * s, canopyR * 2 * s, canopyR * 2.4 * s);
-          canopy.position.set(gx, gy + hgt * s - canopyR * s, gz);
-          feats.add(canopy);
-        } else {
-          const rock = new THREE.Mesh(unit, rockMat);
-          rock.scale.set(hgt * 0.9 * s, hgt * 0.75 * s, hgt * 0.9 * s);
-          rock.position.set(gx, gy + hgt * 0.375 * s, gz);
-          rock.rotation.y = (tx ^ tz) & 3;
-          feats.add(rock);
-        }
+    for (let j = 0; j < BPZ; j++) for (let i = 0; i < BPZ; i++) {
+      const f = T.featureAt(ox + i + 0.5, oz + j + 0.5);
+      if (!f) continue;
+      const hgt = f.top - f.base;                       // occupancy height (voxels)
+      const gx = (i + 0.5) * s, gz = (j + 0.5) * s;
+      const gy = (f.base - baseY) * s;                  // ground under the feature
+      if (f.kind === "tree") {
+        const trunkH = Math.max(3, hgt * 0.45);
+        const trunk = new THREE.Mesh(unit, trunkMat);
+        trunk.scale.set(1.6 * s, trunkH * s, 1.6 * s);
+        trunk.position.set(gx, gy + trunkH * s / 2, gz);
+        feats.add(trunk);
+        const canopyR = hgt * 0.36;
+        const canopy = new THREE.Mesh(unit, leafMat);
+        canopy.scale.set(canopyR * 2.6 * s, canopyR * 2.2 * s, canopyR * 2.6 * s);
+        canopy.position.set(gx, gy + hgt * s - canopyR * s, gz);
+        feats.add(canopy);
+      } else {
+        const rock = new THREE.Mesh(unit, rockMat);
+        rock.scale.set(hgt * 0.85 * s, hgt * 0.7 * s, hgt * 0.85 * s);
+        rock.position.set(gx, gy + hgt * 0.35 * s, gz);
+        rock.rotation.y = (i ^ j) & 3;
+        feats.add(rock);
       }
+    }
     return { mesh, feats, triangles: indices.length / 3, cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
   }
 
@@ -322,7 +300,7 @@
     modelRoot = new THREE.Group();
 
     const T = window.TGen, S = window.Structures;
-    const CS = T.CS;
+    const CS = BPZ; // one game ZONE (BlocksPerZone 64) is the movement unit
     const ox = cx * CS, oz = cz * CS;
     // Real, recorded 0.2.5 site witnesses only (see structures.js header) -- not a generator.
     const sites = S.sitesInRect(ox, oz, ox + CS, oz + CS);
@@ -384,8 +362,8 @@
       // ground level, so real recorded sites stay visible alongside generated places.
       for (const p of sites) {
         const localX = (p.cx - ox) * VOXEL_SCALE, localZ = (p.cz - oz) * VOXEL_SCALE;
-        const groundHq = T.hqOf(p.cx, p.cz);
-        const groundY = (T.quantY(groundHq) - built.baseY) * VOXEL_SCALE;
+        const groundHq = Math.round(T.heightRaw(p.cx, p.cz));
+        const groundY = (groundHq - built.baseY) * VOXEL_SCALE;
         const colorHex = S.familyColor(p.selector);
         const sprite = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), p.name, true);
         sprite.position.set(localX, groundY + 0.8, localZ);
@@ -397,8 +375,8 @@
     gridHelper.visible = showGrid;
 
     const size = CS * VOXEL_SCALE;
-    orbit.desiredTarget.set(size / 2, 2, size / 2);
-    orbit.targetRadius = Math.max(30, size * 1.3);
+    orbit.desiredTarget.set(size / 2, 1, size / 2);
+    orbit.targetRadius = Math.max(9, size * 1.45);
 
     updateHUD(built, sites);
     renderStructList(sites);
@@ -409,9 +387,9 @@
   }
 
   function updateHUD(built, sites) {
-    document.getElementById("hud-title").textContent = `CHUNK (${chunkX}, ${chunkZ})`;
+    document.getElementById("hud-title").textContent = `ZONE (${chunkX}, ${chunkZ})`;
     const T = window.TGen;
-    const ox = chunkX * T.CS, oz = chunkZ * T.CS;
+    const ox = chunkX * BPZ, oz = chunkZ * BPZ;
     document.getElementById("info-origin").textContent = `${ox}, ${oz}`;
     document.getElementById("info-landsea").textContent = `${Math.round(built.landFrac * 100)}% / ${Math.round((1 - built.landFrac) * 100)}%`;
     document.getElementById("info-height").textContent = `${built.minH} .. ${built.maxH}`;
@@ -420,10 +398,10 @@
     document.getElementById("info-structs").textContent = sites.length + (sites.length ? " (real)" : "");
 
     const bandCounts = [0, 0, 0, 0, 0, 0];
-    const N = 12;
+    const N = 8;
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-      const wx = ox + (i / N) * T.CS, wz = oz + (j / N) * T.CS;
-      bandCounts[T.biomeAt(T.hqOf(wx, wz))]++;
+      const wx = ox + Math.round((i / N) * BPZ), wz = oz + Math.round((j / N) * BPZ);
+      bandCounts[T.biomeAt(Math.round(T.heightRaw(wx, wz)))]++;
     }
     let bestI = 0; for (let i = 1; i < 6; i++) if (bandCounts[i] > bandCounts[bestI]) bestI = i;
     document.getElementById("info-biome").textContent = T.BIOME_NAMES[bestI];
@@ -451,7 +429,7 @@
         <div class="row2"><span>${Math.round(p.w)}×${Math.round(p.d)} vox</span><span>seed ${(p.nameSeed >>> 0).toString(16)}</span></div>`;
       row.addEventListener("click", () => {
         const h = p.builtHeight || 2, gy = p.builtGroundY || 0;
-        orbit.desiredTarget.set((p.cx - chunkX * window.TGen.CS) * VOXEL_SCALE, gy + h * 0.5, (p.cz - chunkZ * window.TGen.CS) * VOXEL_SCALE);
+        orbit.desiredTarget.set((p.cx - chunkX * BPZ) * VOXEL_SCALE, gy + h * 0.5, (p.cz - chunkZ * BPZ) * VOXEL_SCALE);
         orbit.targetRadius = Math.max(12, h * 2.2);
       });
       el.appendChild(row);
@@ -581,8 +559,8 @@
       // random jump usually still lands somewhere with real recorded sites nearby.
       const T = window.TGen, S = window.Structures;
       const [sx, sz] = S.SURVEY_CENTER;
-      const homeX = Math.floor(sx / T.CS), homeZ = Math.floor(sz / T.CS);
-      loadChunk(homeX + (((Math.random() * 18) | 0) - 9), homeZ + (((Math.random() * 18) | 0) - 9));
+      const homeX = Math.floor(sx / BPZ), homeZ = Math.floor(sz / BPZ);
+      loadChunk(homeX + (((Math.random() * 40) | 0) - 20), homeZ + (((Math.random() * 40) | 0) - 20));
     });
 
     window.addEventListener("keydown", (e) => {
@@ -605,7 +583,7 @@
 
     const T = window.TGen, S = window.Structures;
     const [sx, sz] = S.SURVEY_CENTER; // real surveyed Irawen Village vicinity — see structures.js
-    let startX = Math.floor(sx / T.CS), startZ = Math.floor(sz / T.CS);
+    let startX = Math.floor(sx / BPZ), startZ = Math.floor(sz / BPZ);
     const hash = (location.hash || "").replace("#", "");
     if (hash.includes(",")) {
       const [hx, hz] = hash.split(",").map((s) => parseInt(s, 10));

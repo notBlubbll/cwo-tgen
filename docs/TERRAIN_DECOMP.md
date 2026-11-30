@@ -311,7 +311,69 @@ consumers; `b6` is retired (no decompiled counterpart); site platforms are
 flattened by the POI placer in the real game, which is why untouched blended
 terrain can read as water at exact site coordinates.
 
-## 9. Open items
+## 10. The full-parity surface layer (`js/world2019.js`) — 2019 lineage + Omega adjustments
+
+The record layer above (`FUN_180114f70`, 529/529-verified) decides tile CLASSES,
+features and water gating. The game's actual PER-POINT SURFACE — the thing that
+shapes hills, valleys, roads, rivers, cliffs, beaches and place flattening — is
+the `World::height` chain, which Omega inherits from the 2019 engine. As of
+2026-11-30 the viewer ports it 1:1 (`web/js/world2019.js`, transcribed from
+`heightchain2019.cpp` + `heightfinal2019.cpp` extracts):
+
+```
+World::height(x, y):
+  biomeSample     3x3 land grid (8192-unit lands, hashed centres margin 1024,
+                  14 biomes by %50 hash + city-Hills exception at origin)
+  climate weights mountains/biomeElevation/undead/temperature/humidity/wetness/
+                  lavaWeight/desertness/snow/forest  (BiomeBlendRate 0.0004,
+                  DesertBlendRate 0.0003, anisotropic ±1024 border warp)
+  AreaInfo        locationType + placeCenter + influence (see docs/PLACES.md)
+  streetAmount    the ROAD network (250-wide roads joining hashed neighbour
+                  place centres, roadWeight^4 falloff, village street pattern)
+  valleyWater / lavaChannels / poisonChannels   (3-octave ridged channels)
+  mountainCliffs  (+ caveDensity mouths, hillRidge)
+  sandAmount      humidity/desert-driven beaches
+  height FINAL    amplitude hills, rough-cliff terraces (3 bands x20),
+                  RaisedPlateau / Moat / SpiralHill / SpiralDepression place
+                  shapes, river beds (-2..-11), beach cuts (-1/-2)
+```
+
+**Taken from 2019 verbatim**: every formula, octave constant, threshold and
+branch in the chain (including the 0-based level domain: sea = 0, floors
+capped at -256, river beds to -11, `max(level, -256)`).
+
+**Adjusted for Omega (removed/upgraded vs 2019), reflected in the viewer:**
+1. **BUILT_IN_MOD world types are GONE in Omega's shipped path** — the 2019
+   `if (m_worldType != WorldTypeNormal) return FlatWorldHeight;` shortcut and
+   the HeightFlag skip-modes are not used by the normal world; the port
+   normalises to flags 0 (every section runs).
+2. **The record layer is Omega's own** (2019 had a pure named-biome grid):
+   `FUN_180114f70`'s 0x18 records (classes 0xe features / 0xd-0x13 water) ride
+   ABOVE the surface layer in this viewer — `heightRaw` returns
+   `SEA + level` (levels -256..450 → raw 244..950), and feature tiles render
+   the occupancy as OBJECTS (`featureAt`: tree trunk+canopy / rock; silhouette
+   heuristic documented; 2019's exact PlantBuilder recipes are seeded per zone
+   with `srand(fastRandom(cellX,cellY)%10000000)` + non-deterministic `rand()`
+   — exact silhouettes would need that emulation, flagged as a gap).
+3. **Place flattening is native**, not a viewer hack: the FINAL recipe's
+   `level = (target - level) * influence + level` pull-to-target (castles/
+   lakes/arenas via smoothstep) already flattens sites in the surface itself;
+   the coarse `setFlatSites` registration remains only for the fallback path.
+4. **Scale conversions** (docs/WORLD_AND_COORDINATES.md): 2019 "block" ==
+   the viewer's world unit; 2019 0-based levels map to the viewer's
+   sea-at-500 raw scale by `+500` (kept 1:1 through water bands, quantY
+   terraces, and the structure ground solving).
+5. **Coherence guard**: the env-adapter inside `places2019.js` uses the PURE
+   tile macro (`macroHeightTile`), never `heightRaw`, because World2019 ↔
+   locationType ↔ hqOf are mutually recursive (infinite-recursion bug found
+   and fixed this pass).
+
+Criterion evidence: node smoke test (range 21..285 levels, mountains 49/1600
+samples, starter-house flat 157.5/159.5/161.0, zero NaN); live viewer renders
+water channels, terraces, rock/snow, flowers; minimap coastline matches the
+chunk boundary at (0, z).
+
+## 11. Honest gaps (surface layer)
 
 1. FUN_18022f2d0 full transcription (placement arithmetic, kind-choice chain).
 2. FUN_180237280 (ordinary tile filler) — consumes tile classes; may hold the
