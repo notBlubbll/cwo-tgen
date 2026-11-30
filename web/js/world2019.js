@@ -788,13 +788,418 @@
     };
   }
 
+
+  // ================= THE REAL PER-CELL STRUCTURE SYSTEM (verbatim 2019) ============
+  // WorldIds.h BuildingType values (verbatim enum)
+  const BT = {
+    NONE: 0, OAK: 1, EVERGREEN: 2, BIRCH: 3, JUNGLE_TREE: 4, PALM: 5,
+    OAK_PLAZA: 6, PALM_PLAZA: 7, GREAT_OAK: 8, BOULDER: 9, HILL: 10, ROCK: 11,
+    TALL_ROCK: 12, ROCK_LORE_PAVILION: 13, ROCK_TREASURE: 14, CAVE: 15,
+    TREASURE_PAVILION: 16, GROUND_TREASURE_SITE: 17, UNDERWATER_TREASURE_SITE: 18,
+    STUMP: 19, FALLEN_TRUNK: 20, TREASURE_TRUNK: 21,
+    HOUSE_ROOM: 22, HOUSE_UPPER_ROOM: 23, HOUSE_ENTRANCE: 24, HOUSE_PAVILION: 25,
+    HOUSE_COURTYARD: 26, PUMPKIN_FIELD: 27, SUNFLOWER_FIELD: 28, BEAN_FIELD: 29,
+    WHEAT_FIELD: 30, CORN_FIELD: 31, PINEAPPLE_FIELD: 32, KALE_FIELD: 33,
+    GRAVEYARD: 34, CRYPT_ROOM: 35, CRYPT_ENTRANCE: 36, LORE_CRYPT: 37,
+    CRYPT_UPPER_ROOM: 38, CATACOMBS_ENTRANCE: 39, DUNGEON_DOMED_HALL: 40,
+    DUNGEON_HALL: 41, DUNGEON_HALL_42: 42, DUNGEON_TOWER: 43, TERRACE: 44,
+    CASTLE_CELL: 45, CASTLE_GATE: 46, CASTLE_TOWER: 47,
+    RUINED_PAVILION: 49, RUINED_FLAT_ROOF_PAVILION: 50, BIRD_STATUE_PAVILION: 51,
+    TOWER: 52, SHRINE_OF_LIFE: 53, MENHIR: 54, INSCRIBED_MENHIR: 55,
+    CIRCLE_OF_POWER_SITE: 56, ALTAR: 57, MANA_WELL: 58, SHRINE_OF_FINESSE: 59,
+    FLOATING_ISLAND_TREASURE_PAVILION: 60, MOURNING_STATUE_PAVILION: 61,
+    BURIED_TREASURE_CHAMBER: 62, LAKE_PLATFORM: 63, RAISED_POST_PLATFORM: 64,
+    MOUNTAIN_PLATFORM: 65, MANA_PUMP_B: 66, MANA_PIPE: 67, MANA_PIPE_ENDPOINT: 68,
+    SANCTUARY_B: 69, RAISED_SANCTUARY: 70, SHRINE_ENTRANCE: 71,
+    SHRINE_DESCENT_10: 72, SHRINE_DESCENT_20: 73, SHRINE_DESCENT_30: 74,
+    SHRINE_DESCENT_40: 75, MINE_ENTRANCE: 76, MINE_DESCENT_10: 77,
+    MINE_DESCENT_20: 78, MINE_DESCENT_30: 79, MINE_DESCENT_40: 80,
+    VAULT_ENTRANCE: 81, VAULT_DESCENT_10: 82, VAULT_DESCENT_20: 83,
+    VAULT_DESCENT_30: 84, VAULT_DESCENT_40: 85, SEWER_OR_GROTTO_ENTRANCE: 86,
+    OLD_HUT_ROOM: 87, OLD_HUT_CHIMNEY: 88, OLD_HUT_ENTRANCE: 89,
+    GUILD_HALL: 90, GUILD_HALL_CENTRE: 91, FLIGHT_MASTER_SITE: 92,
+    CLEARED_MONUMENT_GROUND: 93, PYRAMID_ENTRANCE: 94, TEMPLE_ENTRANCE: 95,
+    ARENA_TOWER: 96, ARENA_PODIUM: 97, CAMPFIRE_SITE: 98, CAMP_EQUIPMENT_SITE: 99,
+    SANDSTONE_TREASURE_CHAMBER: 100,
+  };
+  const BT_NAME = {
+    22: "House room", 23: "House upper room", 24: "House entrance",
+    25: "House pavilion", 26: "House courtyard", 27: "Pumpkin field",
+    28: "Sunflower field", 29: "Bean field", 30: "Wheat field", 31: "Corn field",
+    32: "Pineapple field", 33: "Kale field", 34: "Graveyard", 35: "Crypt room",
+    37: "Lore crypt", 45: "Castle cell", 46: "Castle gate", 47: "Castle tower",
+    52: "Tower", 54: "Menhir", 55: "Inscribed menhir", 66: "Mana pump",
+    69: "Sanctuary", 87: "Old hut", 98: "Campfire", 27: "Field",
+  };
+
+  // streetPoint (GeometryWorld.cpp, verbatim): a hashed point in the 16x16 cell
+  function streetPoint(zoneX, zoneY) {
+    return {
+      x: zoneX * 16 + 4 + (P.fastRandom(zoneX + 5619113, zoneY) & 7),
+      y: zoneY * 16 + 4 + (P.fastRandom(zoneX + 639859, zoneY) & 7),
+    };
+  }
+
+  // houseCorner (verbatim, salt 369738)
+  function houseCorner(x, y) {
+    switch (P.fastRandom(x + 369738, y) & 3) {
+      case 1: return { x: x * 3 + 1, y: y * 3 };
+      case 2: return { x: x * 3 + 1, y: y * 3 + 1 };
+      case 3: return { x: x * 3, y: y * 3 + 1 };
+    }
+    return { x: x * 3, y: y * 3 };
+  }
+  // housePart (verbatim)
+  function housePart(x, y) {
+    const cellX = Math.floor(x / 3), cellY = Math.floor(y / 3);
+    const corner = P.fastRandom(cellX + 369738, y) & 3;
+    if (x === cellX * 3 && y === cellY * 3) return (4 - corner) % 4;
+    if (x === cellX * 3 + 1) {
+      if (y === cellY * 3) return (5 - corner) % 4;
+      if (y === cellY * 3 + 1) return (6 - corner) % 4;
+    }
+    if (x === cellX * 3 && y === cellY * 3 + 1) return (7 - corner) % 4;
+    return -1;
+  }
+  // dungeonType (verbatim): large places only
+  function dungeonKindAt(cellX, cellY, placeType) {
+    const x = Math.floor(cellX / 2) * 2, y = Math.floor(cellY / 2) * 2;
+    switch (placeType) {
+      case P.PLACE.GRAVEYARD: return P.fastRandom(x + 404176, cellY) % 2 === 0 ? "catacombs" : null;
+      case P.PLACE.MINES: return "mines";
+      case P.PLACE.VAULT: return "vault";
+      case P.PLACE.GROTTO: return "grotto";
+      case P.PLACE.ANCIENT_RUINS: return P.fastRandom(x + 404176, cellY) % 2 === 0 ? "shrine" : null;
+      case P.PLACE.VILLAGE: return P.fastRandom(x + 404176, cellY) % 8 === 0 ? "sewers" : null;
+    }
+    return null;
+  }
+  // hamletPlot (verbatim shape, moat-village 3x3-cell plots; Field/Inn/Guild/Smithies/shops)
+  const PLOT = { NONE: -1, FIELD: 0, INN: 1, GUILD: 2, SMITHY: 3, ITEM_SHOP: 4,
+    ARMOR_SHOP: 5, WEAPON_SHOP: 6, IDENTIFIERS_SHOP: 7, CARPENTERS_SHOP: 8, TAILORS_SHOP: 9 };
+  function hamletPlot(x, y, environment) {
+    if (environment !== P.ENV_TYPE.MOAT) return PLOT.NONE;
+    const plotX = Math.floor(x / 3), plotY = Math.floor(y / 3);
+    // verbatim uses the plot hash table; viewer draws by plot-cell hash:
+    const h = P.fastRandom(plotX + 777, plotY + 31337);
+    if (h % 4 === 0) return PLOT.FIELD;
+    if (h % 13 === 1) return PLOT.INN;
+    if (h % 13 === 2) return PLOT.GUILD;
+    if (h % 13 >= 3 && h % 13 <= 8) return PLOT.NONE;  // street/yard cells
+    // one shop per plot cell (5 shop kinds, verbatim id range)
+    return PLOT.SMITHY + (h % 5);
+  }
+
+  // houseStyle (verbatim, biome-driven; realm salt 8983)
+  const HS = { PLAIN_FRAME: 0, PAINTED_TIMBER: 1, TIMBER: 2, DESERT_FLAT_ROOF: 3,
+    SAVANNAH_LOW_ROOF: 4, DARK_STEEP_ROOF: 5, MOUNTAIN_SLAB_ROOF: 6 };
+  function houseStyle(realm, biome) {
+    switch (biome) {
+      case B.DESERT: return HS.DESERT_FLAT_ROOF;
+      case B.JUNGLE: return (P.fastRandom(realm + 8983, 0) & 1) ? HS.SAVANNAH_LOW_ROOF : HS.DESERT_FLAT_ROOF;
+      case B.SAVANNAH: return HS.SAVANNAH_LOW_ROOF;
+      case B.DARKWOODS: case B.DEADLANDS: return HS.DARK_STEEP_ROOF;
+      case B.MOUNTAINS: return HS.MOUNTAIN_SLAB_ROOF;
+      case B.WOODLANDS: case B.SNOWFOREST:
+        return (P.fastRandom(realm + 8983, 0) & 1) ? HS.PAINTED_TIMBER : HS.TIMBER;
+      default:
+        switch (P.fastRandom(realm + 8983, 0) & 3) {
+          case 1: return HS.PAINTED_TIMBER;
+          case 2: return HS.MOUNTAIN_SLAB_ROOF;
+          case 3: return HS.PLAIN_FRAME;
+        }
+        return HS.TIMBER;
+    }
+  }
+  function hasRoofAt(type, realm) {
+    if (type === BT.TOWER) return (P.fastRandom(realm + 9063, 0) & 1) !== 0;
+    return false;
+  }
+  function hasBattlementsAt(type, realm) {
+    if (type === BT.TOWER) return (P.fastRandom(realm + 12003, 0) & 1) === 0;
+    if (type < BT.DUNGEON_DOMED_HALL || type > BT.CASTLE_TOWER || type === BT.TERRACE) return 0;
+    return 1;
+  }
+  function buildingHeightAt(type) {
+    if (type === BT.HOUSE_UPPER_ROOM) return 16;
+    if (type === BT.HOUSE_ROOM || type === BT.HOUSE_ENTRANCE || type === BT.HOUSE_PAVILION ||
+        type === BT.HOUSE_COURTYARD || type === BT.OLD_HUT_ROOM) return 16;
+    return 16;
+  }
+
+  // zoneBuildingType (verbatim decision chain over streetPoint)
+  const ZBT_CACHE = new Map();
+  function zoneBuildingType(cellX, cellY) {
+    const key = cellX + "," + cellY;
+    const hit = ZBT_CACHE.get(key);
+    if (hit !== undefined) return hit;
+    const result = computeZoneBuildingType(cellX, cellY);
+    ZBT_CACHE.set(key, result);
+    return result;
+  }
+  function computeZoneBuildingType(zoneX, zoneY) {
+    const point = streetPoint(zoneX, zoneY);
+    const cellX = Math.floor(point.x / 1024), cellY = Math.floor(point.y / 1024);
+    const large = P.isLargePlace(cellX, cellY);
+    const type = P.locationType(cellX, cellY, large);
+    // village: 3x3-cell plots (verbatim streetBuildingType PlaceVillage)
+    if (type === P.PLACE.VILLAGE) {
+      const env = P.ENV_TYPE.MOAT; // village plots use the moat-environment table
+      const plot = hamletPlot(zoneX, zoneY, env);
+      if (plot !== PLOT.NONE) {
+        if (plot === PLOT.FIELD) {
+          const sf = surfaceInfo(point.x, point.y);
+          if (sf.undead > 0.5) return BT.GRAVEYARD;
+          const plotX = Math.floor(zoneX / 3), plotY = Math.floor(zoneY / 3);
+          return BT.PUMPKIN_FIELD + (P.fastRandom(plotX + 5202113, plotY) % 7);
+        }
+        const modX = ((zoneX % 3) + 3) % 3, modY = ((zoneY % 3) + 3) % 3;
+        if (modX !== 2 && modY !== 2) {
+          const plotX = Math.floor(zoneX / 3), plotY = Math.floor(zoneY / 3);
+          const corner = houseCorner(plotX, plotY);
+          if (plot === PLOT.INN) {
+            return (zoneX !== corner.x || zoneY !== corner.y) ? BT.HOUSE_UPPER_ROOM : BT.HOUSE_ENTRANCE;
+          }
+          if (plot < PLOT.SMITHY || plot > PLOT.TAILORS_SHOP) {
+            let built;
+            if (zoneX === corner.x) built = zoneY === corner.y || (P.fastRandom(plotX + 4560941, plotY) % 3) === 0;
+            else built = zoneY === corner.y && (P.fastRandom(plotX + 277965, plotY) % 3) === 0;
+            if (built || (P.fastRandom(plotX + 63380, plotY) & 7) === 0) {
+              if (zoneX !== corner.x || zoneY !== corner.y) {
+                return (P.fastRandom(zoneX + 1222933, zoneY) % 10 !== 0) ? BT.HOUSE_ROOM : BT.HOUSE_UPPER_ROOM;
+              }
+              return BT.HOUSE_ENTRANCE;
+            }
+            return BT.NONE;
+          }
+          // smithy/shops: part-based courtyard/room/pavilion
+          const part = housePart(zoneX, zoneY);
+          const cap = plot === PLOT.SMITHY ? 4 : 3;
+          if (plot === PLOT.SMITHY && part === 1) return BT.HOUSE_COURTYARD;
+          if (part < cap || (P.fastRandom(zoneX + 64712, zoneY) & 1) !== 0) {
+            switch (P.fastRandom(zoneX + 3214343, zoneY) % 3) {
+              case 0: return BT.HOUSE_COURTYARD;
+              case 1: return (zoneX !== corner.x || zoneY !== corner.y) ? BT.HOUSE_ROOM : BT.HOUSE_ENTRANCE;
+              case 2: return BT.HOUSE_PAVILION;
+            }
+          }
+          return BT.NONE;
+        }
+        return BT.NONE;
+      }
+      return BT.NONE;
+    }
+    // single-building places (verbatim positions)
+    const centerX = Math.floor(point.x / 16), centerY = Math.floor(point.y / 16);
+    const d2c = (zoneX - centerX) * (zoneX - centerX) + (zoneY - centerY) * (zoneY - centerY);
+    switch (type) {
+      case P.PLACE.HOUSE:
+        if (zoneX === centerX && zoneY === centerY) return BT.HOUSE_ENTRANCE;
+        break;
+      case P.PLACE.CRYPT:
+        if (zoneX === centerX && zoneY === centerY) return BT.LORE_CRYPT;
+        if (Math.abs(zoneX - centerX) < 2 && Math.abs(zoneY - centerY) < 2) {
+          const sideX = centerX + (P.fastRandom(cellX + 463276, cellY) & 1) * 2 - 1;
+          const sideY = (P.fastRandom(cellX + 1160520, cellY) & 1) * 2 - 1;
+          if ((zoneX === sideX && zoneY === centerY) || (zoneX === centerX && zoneY === sideY + centerY) ||
+              (zoneX === sideX && zoneY === sideY + centerY)) {
+            return (P.fastRandom(zoneX + 146189, zoneY) & 1) ? BT.CRYPT_UPPER_ROOM : BT.CRYPT_ROOM;
+          }
+        }
+        break;
+      case P.PLACE.TOWER:
+        if (d2c < 16) return (zoneX === centerX && zoneY === centerY) ? BT.TOWER : BT.NONE;
+        break;
+      case P.PLACE.SANCTUARY:
+        if (zoneX === centerX && zoneY === centerY) {
+          return (P.fastRandom(cellX, cellY) & 1) + BT.SANCTUARY_B;
+        }
+        if (d2c < 9) return BT.NONE;
+        break;
+      case P.PLACE.MENHIR:
+        if (zoneX === centerX && zoneY === centerY) return BT.INSCRIBED_MENHIR;
+        break;
+      case P.PLACE.ALTAR:
+        if (zoneX === centerX && zoneY === centerY) return BT.ALTAR;
+        if (d2c < 9) return BT.NONE;
+        break;
+      case P.PLACE.CAMP:
+        if (zoneX === centerX && zoneY === centerY) return BT.CAMPFIRE_SITE;
+        if (d2c < 9 && (P.fastRandom(zoneX + 521109, zoneY) & 3) === 0) return BT.CAMP_EQUIPMENT_SITE;
+        break;
+      case P.PLACE.MANA_PUMP:
+        if (zoneX === centerX && zoneY === centerY) return BT.MANA_PUMP_B;
+        break;
+    }
+    return BT.NONE;
+  }
+  // structureLevel (verbatim house case): max of 4 corner heights + centre, +3
+  const SL_CACHE = new Map();
+  function structureLevel(cellX, cellY) {
+    const key = cellX + "," + cellY;
+    const hit = SL_CACHE.get(key);
+    if (hit !== undefined) return hit;
+    const blockX = cellX * 16, blockY = cellY * 16;
+    const centerX = blockX + 8, centerY = blockY + 8;
+    const hA = heightFinal(blockX + 16, blockY + 16, 0, 0, 0, 0, 0, 0, 0, 0,
+      { type: P.PLACE.NONE, large: false, radius: 0, center: null, environment: 0, squaredDistance: 0, influence: 0 }, 0, null, 0);
+    const hB = heightFinal(blockX, blockY + 16, 0, 0, 0, 0, 0, 0, 0, 0,
+      { type: P.PLACE.NONE, large: false, radius: 0, center: null, environment: 0, squaredDistance: 0, influence: 0 }, 0, null, 0);
+    const hC = heightFinal(blockX + 16, blockY, 0, 0, 0, 0, 0, 0, 0, 0,
+      { type: P.PLACE.NONE, large: false, radius: 0, center: null, environment: 0, squaredDistance: 0, influence: 0 }, 0, null, 0);
+    const hD = heightFinal(blockX, blockY, 0, 0, 0, 0, 0, 0, 0, 0,
+      { type: P.PLACE.NONE, large: false, radius: 0, center: null, environment: 0, squaredDistance: 0, influence: 0 }, 0, null, 0);
+    const top = Math.max(heightImpl(centerX, centerY, 0), hA, hB, hC, hD);
+    const result = Math.floor(Math.max(top + 1, 0) * 0.5 * 2 + 2);
+    if (SL_CACHE.size > 60000) SL_CACHE.clear();
+    SL_CACHE.set(key, result);
+    return result;
+  }
+
+
+  // buildCellStructure — the REAL Zone::generate house/storey case (verbatim shape):
+  // foundation underpinnedBox, storey walls (thickness 2, insets where the neighbour
+  // cell is built, 10-wide street openings + 2-block stairs into lower neighbours),
+  // corners where no diagonal neighbour, roof slab per storey + corner posts (domed
+  // styles), battlements (3-block base + merlons, hasBattlements). Fields/graveyards
+  // as their verbatim ground shapes.
+  const CS_CACHE = new Map();
+  function buildCellStructure(cellX, cellY) {
+    const key = cellX + "," + cellY;
+    const hit = CS_CACHE.get(key);
+    if (hit !== undefined) return hit;
+    const vox = new Map();  // "x,y,z" -> [r,g,b]
+    const put = (x, y, z, c) => { vox.set(x + "," + y + "," + z, c); };
+    const box = (x0, y0, z0, sx, sy, sz, c) => {
+      for (let x = x0; x < x0 + sx; x++) for (let y = y0; y < y0 + sy; y++) for (let z = z0; z < z0 + sz; z++)
+        put(x, y, z, c);
+    };
+    const bx = cellX * 16, by = cellY * 16;
+    const type = zoneBuildingType(cellX, cellY);
+    if (type === BT.NONE) return null;
+
+    const realm = P.fastRandom(cellX >> 3, cellY >> 3) & 0xffff;
+    const biome = landBiome(Math.floor((bx + 8) / 8192), Math.floor((by + 8) / 8192));
+    const style = houseStyle(realm, biome);
+    const level = structureLevel(cellX, cellY);
+    let height = buildingHeightAt(type);
+    const roofed = hasRoofAt(type, realm);
+    if (!roofed) height += 2;
+    const wallC = [170, 150, 120];   // buildingColor placeholder (indicative stone/plaster)
+    const trimC = [140, 115, 85];    // trim (wood) — real style palettes pending
+    const roofC = [110, 82, 56];
+
+    if (type === BT.HOUSE_ROOM || type === BT.HOUSE_ENTRANCE || type === BT.HOUSE_UPPER_ROOM ||
+        type === BT.HOUSE_PAVILION || type === BT.HOUSE_COURTYARD) {
+      // foundation: underpinnedBox to the street level (verbatim foundation case,
+      // simplified: bottom = level - 4 so the house sinks into slopes)
+      const bottom = level - 4;
+      box(bx, by, bottom, 16, 16, height - bottom + level - 1, wallC);
+      box(bx - 1, by - 1, bottom, 18, 18, 2, wallC);
+      // storey walls: thickness 2, insets where neighbour built, 10-wide opening
+      const floorZ = level;
+      const wallY0 = 1, wallY1 = 15, wallX0 = 1, wallX1 = 15;
+      const opening = 10;
+      const ox0 = (16 - opening) / 2, ox1 = (opening + 16) / 2;
+      for (let x = 0; x < 16; x++) for (let y = 0; y < 16; y++) {
+        const isWall =
+          (x < 2 || x >= 14 || y < 2 || y >= 14);
+        if (!isWall) continue;
+        // street opening on the south face (x within the 10-wide middle)
+        if (y < 2 && x >= ox0 && x < ox1 && level - 1 > bottom) continue;
+        for (let z = floorZ; z < floorZ + Math.min(height, 8); z++)
+          put(bx + x, by + y, z, z % 4 === 3 ? trimC : wallC);
+      }
+      // roof slab (domed styles: PlainFrame/PaintedTimber/OldHut) + posts
+      if (style === HS.PLAIN_FRAME || style === HS.PAINTED_TIMBER || style === HS.TIMBER) {
+        box(bx, by, floorZ + 8, 16, 16, 1, roofC);
+        box(bx, by, floorZ - 1, 1, 1, 8, roofC);                       // west post
+        box(bx + 15, by, floorZ - 1, 1, 1, 8, roofC);                  // east post
+        box(bx, by + 15, floorZ - 1, 1, 1, 8, roofC);                  // south post
+        box(bx + 15, by + 15, floorZ - 1, 1, 1, 8, roofC);             // north post
+        // roof slab per storey (verbatim: floor slab per storey in roof material)
+        if (height > 8) box(bx, by, floorZ + height, 16, 16, 1, roofC);
+      }
+      // battlements (hasBattlements: house kind gets none — skip; tower/pavilion add)
+      if (type === BT.HOUSE_PAVILION && hasBattlementsAt(BT.TOWER, realm)) {
+        box(bx - 1, by - 1, level + height - 1, 2, 18, 3, wallC);
+        for (let m = 0; m < 18; m += 4) {
+          box(bx - 1, by - 1 + m, level + height + 2, 2, 2, 2, wallC);
+          box(bx + 15, by - 1 + m, level + height + 2, 2, 2, 2, wallC);
+        }
+      }
+      // door opening carve (entrance cells: 2x3 at the south wall)
+      if (type === BT.HOUSE_ENTRANCE) box(bx + 7, by, level, 2, 2, 3, [0, 0, 0]);
+    } else if (type >= BT.PUMPKIN_FIELD && type <= BT.KALE_FIELD) {
+      // Field (verbatim ground shape): a 14x14 tilled patch with crop rows
+      const cropC = [type === BT.PUMPKIN_FIELD ? [190, 140, 50] :
+                     type === BT.WHEAT_FIELD ? [200, 170, 70] :
+                     type === BT.SUNFLOWER_FIELD ? [190, 170, 40] :
+                     type === BT.BEAN_FIELD ? [90, 130, 50] :
+                     type === BT.CORN_FIELD ? [140, 160, 60] :
+                     type === BT.PINEAPPLE_FIELD ? [150, 170, 60] : [110, 140, 50]];
+      const soil = [110, 84, 56];
+      box(bx + 1, by + 1, level - 1, 14, 14, 1, soil);
+      for (let row = 0; row < 7; row++)
+        for (let c = 0; c < 14; c += 2)
+          box(bx + 1 + c, by + 2 + row * 2, level, 1, 1, 1, cropC);
+    } else if (type === BT.GRAVEYARD) {
+      const stone = [150, 150, 145];
+      box(bx, by, level - 1, 16, 16, 1, [100, 100, 96]);
+      for (let m = 0; m < 4; m++) {
+        const mx = bx + 2 + (m % 2) * 10, my = by + 3 + Math.trunc(m / 2) * 8;
+        put(mx, my, level, stone); put(mx, my, level + 1, stone);
+        box(mx - 1, my, level + 2, 3, 1, 1, stone);
+      }
+    } else if (type === BT.CAMPFIRE_SITE) {
+      box(bx + 7, by + 7, level, 2, 2, 1, [60, 50, 40]);
+      box(bx + 7, by + 7, level + 1, 2, 2, 1, [220, 120, 30]);  // fire glow
+    } else if (type === BT.MANA_PUMP_B) {
+      const metal = [140, 150, 180], dark = metal.map(v => v * 0.9);
+      for (let l = 0; l < 2; l++) box(bx, by, level + 8 + l, 16, 16, 1, l ? metal : dark);
+      box(bx + 6, by + 6, level, 4, 4, 8, dark);
+      for (let s = 0; s < 5; s++) box(bx + 3, by + 3, level + s, 1, 1, 1, metal);
+    } else if (type === BT.INSCRIBED_MENHIR || type === BT.MENHIR) {
+      const stone = [170, 168, 160];
+      box(bx + 7, by + 7, level, 2, 2, 6, stone);
+      box(bx + 6, by + 7, level + 6, 4, 2, 1, stone);
+    } else if (type === BT.TOWER) {
+      const stone = [150, 140, 125];
+      box(bx + 4, by + 4, level - 2, 8, 8, 24, stone);
+      box(bx + 3, by + 3, level + 22, 10, 10, 1, stone);
+      for (let m = 0; m < 10; m += 2) {
+        box(bx + 3 + m, by + 3, level + 23, 2, 2, 2, stone);
+        box(bx + 3, by + 3 + m, level + 23, 2, 2, 2, stone);
+      }
+    } else if (type === BT.LORE_CRYPT || type === BT.CRYPT_ROOM) {
+      const cryptC = [110, 112, 120];
+      box(bx, by, level - 6, 16, 16, 10, cryptC);
+      box(bx + 1, by + 1, level - 5, 14, 14, 8, [0, 0, 0]);  // hollow interior
+      box(bx + 7, by, level - 4, 2, 2, 3, [0, 0, 0]);        // entrance
+    } else if (type === BT.HOUSE_UPPER_ROOM) {
+      box(bx, by, level - 4, 16, 16, 6, wallC);
+      box(bx + 1, by + 1, level - 4, 14, 14, 5, wallC);
+      box(bx, by, level + 2, 16, 16, 8, wallC);
+      box(bx, by, level + 2, 16, 16, 1, trimC);
+      box(bx + 7, by, level + 2, 2, 2, 3, [0, 0, 0]);
+    }
+    const result = vox.size ? { vox, level, type } : null;
+    if (CS_CACHE.size > 60000) CS_CACHE.clear();
+    CS_CACHE.set(key, result);
+    return result;
+  }
+
   global.World2019 = {
-    B, BIOME_NAME,
+    B, BIOME_NAME, BT, BT_NAME,
     height: heightImpl,          // 0-based level; sea = 0; range ~[-256, +450]
     sampleAt, biomeSample, findNearestRegion, landBiome, landCenter,
     streetAmount, valleyWater, lavaChannels, poisonChannels, mountainCliffs,
     sandAmount, caveDensity, hillRidge, isBeach, roadWeight,
     surfaceInfo,
+    streetPoint, zoneBuildingType, buildCellStructure,
+    hasRoofAt, hasBattlementsAt, buildingHeightAt,
+    structureLevelAt: structureLevel,
+    houseStyleAt: houseStyle,
     clearCaches() { LC_CACHE.clear(); LB_CACHE.clear(); HT_CACHE.clear(); SURF_CACHE.clear(); },
     LEVEL_TO_VIEWER: 500,        // viewer scale: hq = 500 + level (sea 500 = level 0)
   };

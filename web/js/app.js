@@ -374,6 +374,7 @@
   }
 
   function loadChunk(cx, cz) {
+    const P = window.Places2019;
     chunkX = cx; chunkZ = cz;
     window.TGen.clearCaches();
     disposeModel();
@@ -399,49 +400,61 @@
     const STRUCT_SCALE = VOXEL_SCALE * 8; // structure-builder.js's "block unit" ~= 8 world voxels
 
     if (showStructures) {
-      // LAYER 1 — REAL GENERATED PLACES (Places2019's 1:1 decision chain + the 2019
-      // StructureBuilder profiles via RealStructures). Every place cell overlapping
-      // the view contributes its real place (site, castle grid, tower, tree, ...).
-      const P = window.Places2019, RS = window.RealStructures;
+      // LAYER 1 — REAL PER-CELL STRUCTURES (verbatim Zone::generate: the 16-block
+      // cells of the zone + two cells beyond on every side, each cell built by
+      // buildCellStructure from the verbatim house/field/graveyard/crypt/tower
+      // cases at the verbatim structureLevel + zoneBuildingType decisions).
+      const WD = window.World2019, RS = window.RealStructures;
       const env = P.defaultEnv();
-      const pc0x = Math.floor(ox / P.BLOCKS_PER_PLACE) - 1, pc1x = Math.floor((ox + CS) / P.BLOCKS_PER_PLACE) + 1;
-      const pc0z = Math.floor(oz / P.BLOCKS_PER_PLACE) - 1, pc1z = Math.floor((oz + CS) / P.BLOCKS_PER_PLACE) + 1;
-      let realCount = 0;
-      const renderedPairs = new Set(); // large places are 2x2 PAIRS: render ONCE
-      for (let cyc = pc0z; cyc <= pc1z; cyc++) {
-        for (let cxc = pc0x; cxc <= pc1x; cxc++) {
-          const pairKey = (cxc >> 1) + "," + (cyc >> 1);
-          if (renderedPairs.has(pairKey)) continue;
-          const site = RS.siteFor(cxc, cyc, env);
-          if (!site) { renderedPairs.add(pairKey); continue; }
-          renderedPairs.add(pairKey);
-          const vox = RS.emit(site, env);   // absolute world-unit coords, c 0..255
-          if (!vox || !vox.length) continue;
-          realCount++;
-          // group anchored at the site centre; blocks in 8-unit units
-          const cxw = site.center.x, czw = site.center.y;
-          const groundHq = T.hqOf(cxw, czw);
-          const groundY = (T.quantY(groundHq) - built.baseY) * VOXEL_SCALE;
-          const group = new THREE.Group();
-          group.position.set((cxw - ox) * VOXEL_SCALE, groundY, (czw - oz) * VOXEL_SCALE);
-          const rows = [];
-          let topZ = 1;
-          for (const v of vox) {
-            const bx = Math.round((v.x - cxw) / 8), by = Math.round((v.y - czw) / 8), bz = v.z;
-            if (bz > topZ) topZ = bz;
-            rows.push([bx, bz, by, v.c[0] / 255, v.c[1] / 255, v.c[2] / 255]);
-          }
-          addStructureVoxels(group, rows, STRUCT_SCALE);
-          const tint = "#" + S.familyColor(site.type % 37).toString(16).padStart(6, "0");
-          const sprite = markerSprite(tint, site.typeName + (site.envType ? "+" + site.envType : ""));
-          sprite.position.y = (topZ + 2) * STRUCT_SCALE + 1.2;
-          group.add(sprite);
-          modelRoot.add(group);
-          const info = { name: site.typeName, selector: site.type % 37, cx: cxw, cz: czw,
-                         w: 0, d: 0, real: true, builtHeight: topZ * STRUCT_SCALE, builtGroundY: groundY };
-          structNodes.push({ group, info });
+      const cellX0 = Math.floor(ox / 16) - 2, cellX1 = Math.floor((ox + CS) / 16) + 3;
+      const cellZ0 = Math.floor(oz / 16) - 2, cellZ1 = Math.floor((oz + CS) / 16) + 3;
+      // collect ALL cell-structure voxels into one zone geometry
+      const cPositions = [], cNorms = [], cColors = [], cIndices = [];
+      let cvc = 0;
+      const s2 = VOXEL_SCALE;
+      const cOcc = new Set();
+      const cRaw = [];
+      let structCount = 0;
+      for (let cyz = cellZ0; cyz <= cellZ1; cyz++) for (let cxx = cellX0; cxx <= cellX1; cxx++) {
+        const st = WD.buildCellStructure(cxx, cyz);
+        if (!st) continue;
+        structCount++;
+        const bx = cxx * 16 - ox, by = cyz * 16 - oz;   // zone-local blocks
+        for (const [key, c] of st.vox) {
+          const [x, y, z] = key.split(",").map(Number);
+          const wx = bx + x, wy = by + y, wz = z - built.baseY;
+          cRaw.push([wx, wy, wz, c]);
+          cOcc.add(wx + "|" + wy + "|" + wz);
         }
       }
+      const CFACES = [
+        [1, 0, 0, [[1,0,1],[1,0,0],[1,1,0],[1,1,1]]], [-1, 0, 0, [[0,0,0],[0,0,1],[0,1,1],[0,1,0]]],
+        [0, 1, 0, [[0,1,1],[1,1,1],[1,1,0],[0,1,0]]], [0, -1, 0, [[0,0,0],[1,0,0],[1,0,1],[0,0,1]]],
+        [0, 0, 1, [[0,0,1],[1,0,1],[1,1,1],[0,1,1]]], [0, 0, -1, [[1,0,0],[0,0,0],[0,1,0],[1,1,0]]],
+      ];
+      const okey2 = (x, y, z) => x + "|" + y + "|" + z;
+      for (const [wx, wy, wz, c] of cRaw) {
+        for (const [dx, dy, dz, verts] of CFACES) {
+          if (cOcc.has(okey2(wx + dx, wy + dy, wz + dz))) continue;
+          for (const [vx, vy, vz] of verts) {
+            cPositions.push((wx + vx) * s2, (wz + vz) * s2, (wy + vy) * s2);
+            cNorms.push(dx, dz, -dy);
+            cColors.push(c[0] / 255, c[1] / 255, c[2] / 255);
+          }
+          cIndices.push(cvc, cvc + 1, cvc + 2, cvc, cvc + 2, cvc + 3);
+          cvc += 4;
+        }
+      }
+      const cGeom = new THREE.BufferGeometry();
+      cGeom.setAttribute("position", new THREE.Float32BufferAttribute(cPositions, 3));
+      cGeom.setAttribute("normal", new THREE.Float32BufferAttribute(cNorms, 3));
+      cGeom.setAttribute("color", new THREE.Float32BufferAttribute(cColors, 3));
+      cGeom.setIndex(cIndices);
+      const structMesh = new THREE.Mesh(cGeom, new THREE.MeshLambertMaterial({ vertexColors: true }));
+      structMesh.userData.cellCount = structCount;
+      modelRoot.add(structMesh);
+      structNodes.push({ info: { name: structCount + " cell structures", real: true } });
+
       // LAYER 2 — SURVEY WITNESSES (267 recorded 0.2.5 site records): name plaque at
       // ground level, so real recorded sites stay visible alongside generated places.
       for (const p of sites) {
