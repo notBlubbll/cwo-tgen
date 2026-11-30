@@ -406,7 +406,7 @@
       // as voxel columns at the exact recorded heights/kinds. Outside captured
       // cells, the real per-cell decisions (WD.buildCellStructure) still apply.
       const WD = window.World2019, RS = window.RealStructures;
-      const env = P2.defaultEnv();
+      const env = P.defaultEnv();
       const cPositions = [], cNorms = [], cColors = [], cIndices = [];
       let cvc = 0;
       const cOcc = new Set();
