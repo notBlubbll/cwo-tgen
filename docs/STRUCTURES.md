@@ -706,3 +706,45 @@ viewer's minimap.
    more structures; extending the survey (re-running `extract_points_of_interest025.py` with a
    larger `--radius`) is pure mechanical work, not new reverse-engineering, whenever a wider
    demo area is wanted.
+
+---
+
+## 12. The real building-kind voxel emitters (decoded 2026-11-30)
+
+The structure CONTENTS question (doc tail item 4) is now settled for the geometry: the client
+generates the building voxels itself, offline, as part of the section generator.
+
+**Dispatch (verified):** the section generator FUN_1804d3ab0 (byte-pattern reanchored
++0x18800 from 0.2.1's section-gen 0x4BB2B0, image base 0x180000000) runs a per-structure-cell
+switch in its second pass over 0x18-stride cell records (ushort LEVEL at +0, RGBA ushorts at
++6, flag byte at +0x14: bit 0x20 solid, bit 0x40 water-shadow):
+
+- cell type **7** -> FUN_180369460: the ellipse-shell building emitter (material 6 = BlockBuilding)
+- cell types **8/11** -> FUN_18036ae60; **9** -> FUN_18036c220; **10** -> skipped
+- the earlier vegetation pass handles kinds 1/3/4/5/6 (the tree emitters scenery025.js already ports)
+
+**Shell mechanics (FUN_180369460):** world-space x/z walk bounded by the cell's center and
+extents; FOUR inline copies of the proven simplex core FUN_1800e2850 (our noise70, 529/529)
+at exact scaled inputs noise70(x*0.07, z*0.05+12333), noise70(z*0.07, x*0.05+3984)x5.0,
+noise70(x*0.025+4394, z*0.025+8974) (DAT_180501b78/b68/b88/b70/b5271f8/527200/5271d0/
+527208/527210, all runtime-verified bytes in tests/emitter-constants-runtime.json);
+displaced top = floor(noise x 10 (DAT_1804fe550)) + cell LEVEL + band bits (0.25/0.75 edges
+DAT_1804fe530/fe5a0); ellipse gate fz^2 + fx^2 <= 1.0 (DAT_1804fb290); shell voxels colored
+by the shared RGBA coder FUN_1800e1d90 (fully ported 1:1 in
+web/js/building-emitters-025.js) then saturated min(255, c*0.5); interiors material 3;
+every voxel written through the chunk-lock buffer using address form
+((y&31)<<10)|((x&31)<<5)|(z&31) | chunkIdx<<15 — the same u32-per-voxel store the capture reads.
+
+**Ground truth:** the whole offline output was extracted by literally RUNNING the 0.2.5 DLL's
+own section generation (tests/voxel_columns025.py -> tests/village-buildings-voxels.json):
+176,074 BlockBuilding voxels around the surveyed village = 69 separate buildings (five
+multi-storey keeps of 31k-35k voxels). The gallery VILLAGE view renders that captured store
+verbatim (web/js/village-voxels.bin.js).
+
+**Port status (honest):** web/js/building-emitters-025.js implements FUN_180369460's walk,
+the FUN_1800e1d90 color coder (1:1 from its complete decompile), FUN_1802693b0/FUN_180268700
+(state machine + extent picker) and the FUN_1804e5010 solid sampler. Verified: materials,
+address form, saturation, span scale (~52-70, matching the capture). Flagged UNCERTAIN
+inline: the exact four-sample composition order into the gate terms (modeled, labeled) and
+DAT_1804fe4e4xDAT_180501d28 (sampler weight, not yet extracted). The captured store remains
+the authoritative geometry; the procedural port is the mechanics reconstruction.
