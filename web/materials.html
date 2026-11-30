@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CWO-TGEN — Cube World Omega Material Viewer</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="loading">
+    <div class="spinner"></div>
+    <p id="load-status" class="px-s">LOADING MATERIAL DATA...</p>
+  </div>
+
+  <div class="app">
+    <header class="topbar cw-panel">
+      <div class="brand">
+        <h1 class="px">OMEGA MATERIALS</h1>
+        <span class="sub px-s">32 VOXEL MATERIAL IDS · EACH RENDERED, HONESTLY LABELLED</span>
+      </div>
+      <nav class="top-links">
+        <a class="cw-btn" href="index.html">TERRAIN</a>
+        <a class="cw-btn" href="structures.html">STRUCTURES</a>
+        <a class="cw-btn" href="https://github.com/notBlubbll/cwo-tgen/blob/main/docs/MATERIALS.md" target="_blank" rel="noopener">DOCS</a>
+        <a class="cw-btn" href="https://github.com/notBlubbll/cwo-tgen" target="_blank" rel="noopener">GITHUB</a>
+      </nav>
+    </header>
+
+    <aside class="sidebar cw-panel">
+      <div class="sidebar-head">
+        <div class="sidebar-title px-s">
+          <span>MATERIALS</span>
+          <span id="list-count">32</span>
+        </div>
+        <input type="text" id="search" class="search-box" placeholder="Search name, ID, status...">
+        <div class="cat-bar" id="cat-bar"></div>
+      </div>
+      <div class="creature-list" id="material-list"></div>
+    </aside>
+
+    <main class="viewport-wrap cw-panel">
+      <div id="viewport">
+        <canvas id="viewer-canvas"></canvas>
+        <div class="hud-overlay cw-panel">
+          <h2 id="hud-title" class="px">AIR</h2>
+          <p id="hud-sub" class="px-s">MAT 0 · VARIABLE</p>
+        </div>
+        <button type="button" class="cw-btn nav-arrow nav-prev" id="btn-prev" title="Previous (←)">&lt;</button>
+        <button type="button" class="cw-btn nav-arrow nav-next" id="btn-next" title="Next (→)">&gt;</button>
+        <div class="hud-hint">DRAG: ORBIT · RIGHT-DRAG: PAN · SCROLL: ZOOM · ←/→: PREV/NEXT</div>
+      </div>
+      <div class="toolbar">
+        <button type="button" class="cw-btn" id="btn-reset">RESET</button>
+        <button type="button" class="cw-btn" id="btn-rotate">ROTATE</button>
+        <button type="button" class="cw-btn" id="btn-wireframe">WIRE</button>
+        <button type="button" class="cw-btn" id="btn-grid">GRID</button>
+        <button type="button" class="cw-btn" id="btn-light">LIGHT: STUDIO</button>
+        <button type="button" class="cw-btn" id="btn-shot">SHOT</button>
+      </div>
+    </main>
+
+    <aside class="inspector cw-panel">
+      <section class="section">
+        <h3 class="px-s">MATERIAL INFO</h3>
+        <div class="info-row"><span class="info-label">ID</span><span class="info-val" id="info-id">-</span></div>
+        <div class="info-row"><span class="info-label">NAME</span><span class="info-val" id="info-name">-</span></div>
+        <div class="info-row"><span class="info-label">STATUS</span><span class="info-val" id="info-status">-</span></div>
+        <div class="info-row"><span class="info-label">RGB</span><span class="info-val blue" id="info-rgb">-</span></div>
+        <div class="info-row"><span class="info-label">HEX</span><span class="info-val purple" id="info-hex">-</span></div>
+        <div class="info-row"><span class="info-label">VARIANT OF</span><span class="info-val green" id="info-variant">-</span></div>
+      </section>
+
+      <section class="section">
+        <h3 class="px-s">PROVENANCE</h3>
+        <div class="trait-notes" id="material-notes" style="color:#cfd6e8"></div>
+      </section>
+
+      <section class="section">
+        <h3 class="px-s">NAMESPACE</h3>
+        <div class="trait-notes" style="color:var(--muted)">
+          This is Namespace C (the stored per-voxel MATERIAL byte) — one of three separate
+          byte spaces documented in docs/MATERIALS.md. It is distinct from the worldgen tile
+          CLASS byte (Namespace A, docs/BIOMES.md) and the in-memory BlockType enum
+          (Namespace B, docs/MATERIALS.md §2).
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/materials-data.js"></script>
+  <script src="js/materials-app.js"></script>
+</body>
+</html>

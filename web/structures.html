@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CWO-TGEN — Cube World Omega Structure/POI Viewer</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="loading">
+    <div class="spinner"></div>
+    <p id="load-status" class="px-s">LOADING POI CATALOG...</p>
+  </div>
+
+  <div class="app">
+    <header class="topbar cw-panel">
+      <div class="brand">
+        <h1 class="px">OMEGA STRUCTURES</h1>
+        <span class="sub px-s">35 NAMED POI KINDS · EACH SHOWN IN ISOLATION</span>
+      </div>
+      <nav class="top-links">
+        <a class="cw-btn" href="index.html">TERRAIN</a>
+        <a class="cw-btn" href="materials.html">MATERIALS</a>
+        <a class="cw-btn" href="https://github.com/notBlubbll/cwo-tgen/blob/main/docs/STRUCTURES.md" target="_blank" rel="noopener">DOCS</a>
+        <a class="cw-btn" href="https://github.com/notBlubbll/cwo-tgen" target="_blank" rel="noopener">GITHUB</a>
+      </nav>
+    </header>
+
+    <aside class="sidebar cw-panel">
+      <div class="sidebar-head">
+        <div class="sidebar-title px-s">
+          <span>POI KINDS</span>
+          <span id="list-count">35</span>
+        </div>
+        <input type="text" id="search" class="search-box" placeholder="Search name, selector, family...">
+        <div class="cat-bar" id="cat-bar"></div>
+      </div>
+      <div class="creature-list" id="kind-list"></div>
+    </aside>
+
+    <main class="viewport-wrap cw-panel">
+      <div id="viewport">
+        <canvas id="viewer-canvas"></canvas>
+        <div class="hud-overlay cw-panel">
+          <h2 id="hud-title" class="px">VILLAGE</h2>
+          <p id="hud-sub" class="px-s">SELECTOR 1 · 20 REAL SITES RECORDED</p>
+        </div>
+        <button type="button" class="cw-btn nav-arrow nav-prev" id="btn-prev" title="Previous (←)">&lt;</button>
+        <button type="button" class="cw-btn nav-arrow nav-next" id="btn-next" title="Next (→)">&gt;</button>
+        <div class="hud-hint">DRAG: ORBIT · RIGHT-DRAG: PAN · SCROLL: ZOOM · ←/→: PREV/NEXT</div>
+      </div>
+      <div class="toolbar">
+        <button type="button" class="cw-btn" id="btn-reset">RESET</button>
+        <button type="button" class="cw-btn" id="btn-rotate">ROTATE</button>
+        <button type="button" class="cw-btn" id="btn-wireframe">WIRE</button>
+        <button type="button" class="cw-btn" id="btn-grid">GRID</button>
+        <button type="button" class="cw-btn" id="btn-light">LIGHT: STUDIO</button>
+        <button type="button" class="cw-btn" id="btn-shot">SHOT</button>
+        <button type="button" class="cw-btn" id="btn-reroll" style="margin-left:auto">ROLL A NAME</button>
+      </div>
+    </main>
+
+    <aside class="inspector cw-panel">
+      <section class="section">
+        <h3 class="px-s">POI INFO</h3>
+        <div class="info-row"><span class="info-label">SELECTOR</span><span class="info-val" id="info-selector">-</span></div>
+        <div class="info-row"><span class="info-label">ENGLISH NAMES</span><span class="info-val" id="info-english">-</span></div>
+        <div class="info-row"><span class="info-label">GERMAN NAMES</span><span class="info-val" id="info-german">-</span></div>
+        <div class="info-row"><span class="info-label">SPRITE / ARTWORK</span><span class="info-val blue" id="info-sprite">-</span></div>
+        <div class="info-row"><span class="info-label">PLACEMENT STATUS</span><span class="info-val purple" id="info-placement">-</span></div>
+        <div class="info-row"><span class="info-label">REAL SITES RECORDED</span><span class="info-val green" id="info-count">-</span></div>
+        <div class="info-row"><span class="info-label">FOOTPRINT SHOWN</span><span class="info-val" id="info-footprint">-</span></div>
+      </section>
+
+      <section class="section">
+        <h3 class="px-s">PROCEDURAL NAME</h3>
+        <div class="trait-notes" id="rolled-name" style="color:var(--gold);font-size:18px"></div>
+        <div class="trait-notes" id="grammar-text" style="color:var(--muted);word-break:break-all"></div>
+      </section>
+
+      <section class="section">
+        <h3 class="px-s">REAL RECORDED EXAMPLES</h3>
+        <div class="struct-list" id="example-list"></div>
+      </section>
+    </aside>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/structures.js"></script>
+  <script src="js/structures-app.js"></script>
+</body>
+</html>

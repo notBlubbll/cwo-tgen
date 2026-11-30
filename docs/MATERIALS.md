@@ -1,0 +1,178 @@
+# Materials & Voxel Block Types — Full Catalog (0.2.5)
+
+Cube World Omega's terrain is, at the lowest level, a grid of stored voxels of the exact
+shape `{R, G, B, MATERIAL}` — one byte each for red, green, blue, and a **material ID**
+(confirmed: `mixed-world-flatpatch.md`, independent live-game hook research against the
+engine's own chunk-mesh/physics/minimap/world-map code, 7 call sites sharing one wrapper
+function). The material ID does **not** fix a single colour — "ALL materials accept RGB as
+their in-world base colour; the material id only selects the render behaviour (procedural
+noise pattern, transparency, sprite-growth eligibility, physics)". What *is* fixed and
+confirmed is the specific RGB the **world generator itself** hardcodes when it creates a
+voxel of a given material naturally (foliage, bark, water, tufts) — that is what this
+document, and the materials gallery (`web/materials.html`), render.
+
+**Policy note** (see `docs/STRUCTURES.md` "Why no Tier-A content"): everything below is
+0.2.5-native. The material *ID numbers* and the live-hook mechanics come from this project's
+own "plotme" world-editing-mod research (which hooks and observes the **unmodified, running
+game's own code** — not a 2019 port). Three of the exact colour constants below were
+**independently re-verified this session** directly against our canonical binary by raw
+byte-pattern scan (see §3) — the same methodology already used to verify the terrain noise
+table.
+
+---
+
+## 1. Three separate byte namespaces (do not conflate — full detail in `docs/BIOMES.md` §1)
+
+- **Namespace A — worldgen tile CLASS byte** (pre-voxelization, 64-tile cell records):
+  `0xd` default, `0xf-0x12`/`0x13`+nested-`%20` type hash, `4`=shallow water, `5`=feature,
+  `7`=cascade, `0x17/0x18`=water. See `docs/BIOMES.md` §1 and `docs/TERRAIN_PIPELINE.md`
+  Stage 9.
+- **Namespace B — the in-memory `BlockType` enum** (post-voxelization, `getBlock()`): see §2.
+- **Namespace C — the stored per-voxel MATERIAL byte** (what a voxel's 4th byte actually is,
+  `{R,G,B,MAT}`): the main subject of this document, §3-§5.
+
+These are not reconciled with each other by any evidence found so far (e.g. grass is 4 in
+Namespace B but 5 in Namespace C) — treat them as three genuinely different numbering
+schemes used at three different pipeline stages, not a bug in any one report.
+
+---
+
+## 2. Namespace B — the `BlockType` enum (confirmed in Omega's own compiled code)
+
+Unlike the structure system, this enum's **numeric values are independently confirmed inside
+Omega's own decompiled functions** — not assumed by analogy to the 2019 source. The evidence
+is a full hand-decode of Omega's own terrain classifier (a 1,009-byte function, the only
+caller of its own `getBlock`), plus 11 further Omega functions where multiple of these exact
+byte constants co-occur in ways that only make sense under one consistent enum (e.g. a single
+58 KB Omega zone/worldgen function uses grass=4, ground=5, tree=7, water=2, sand=9, snow=10,
+rock=14, lava=0x11, lightsource=0x14, **and** a storey-floor check at value 0x1e, all at once).
+The **English names** below are inferred from each value's confirmed functional role in
+Omega's own code (lava → `lightLevel=255` + the lava-family flag; lightsource → "has its own
+light, opens sky"; storey values → the exact floor/ceiling range-check family), not from any
+embedded string table (Omega ships none for this enum) — so treat the numbers as fully
+0.2.5-verified and the names as strongly-evidenced inferences, not literal strings.
+
+| Value | Name | Confirmed Omega-side role |
+|---|---|---|
+| 0 | Air | transparent; `isSolid()`-equivalent false; "continue" case in the classifier |
+| 2 | Water | the in-water physics flag loop (7 occurrences in one 962 B swim-loop function); consecutive with Wet |
+| 3 | Wet | confirmed as the *other half* of the `&0xfe==2` {Water,Wet} pair in the swim-surface finder |
+| 4 | Grass | co-occurs with ground/tree/water/sand/snow/rock/lava/lightsource/storey in the same Omega functions |
+| 5 | Ground | ditto |
+| 7 | Tree | ditto |
+| 8 | Leaves | co-occurs with grass/lightsource/sand/snow/tree/water |
+| 9 | Sand | ditto |
+| 10 | Snow | classifier: `type==10 → result \|= 4\|8`; also the bit-set {0,10,20}=Air/Snow/Lightsource path |
+| 11-13 | SnowLeaves / (12) / Path | classifier: `type-0xb < 2 → result \|= 0x400` |
+| 13-16 | Path/Rock/(15)/(16) | classifier: `type-0xd < 3 → result \|= LUT[type]`, flag LUT at `.rdata` |
+| 14 | Rock | LUT entry, bit 22 |
+| 17 | Lava | classifier: `(type & ~4)==0x11 → result \|= 0x800` (type ∈ {17, 21}) |
+| 18 | Cave | co-occurs with poison/lava/lightsource/snow/grass/sand/tree/water in a 29 KB Omega function |
+| 19 | Poison | ditto |
+| 20 | LightSource | classifier: `type==0x14 → continue` (own light, doesn't get cleared); special-cased in the bit-set test |
+| 23-30 | Storey0Floor..Storey7Floor | confirmed twice: a storey-builder write (`m_fillType = storey + 23`) and an independent range-check (`type >= 23 && <= 30`); `pbVar21[-8]==0x1e` (30, Storey7Floor) is the literal ceiling case |
+
+**Flag bits** (same classifier): `Destructible=1, Protected=2, PassableBarrier=4,
+NotTerrain=8, Bombable=16, Dungeon=32, Barrier=64, SpiritPassable=128`.
+
+---
+
+## 3. Namespace C — the stored per-voxel MATERIAL byte (what this project renders)
+
+### 3a. Structural rules (confirmed, multiple independent hook sites)
+
+- **Transparent set**: `{0, 10, 20}` (test: `cmp mat,0x14; ja; bt mat,0x100401`, ~66 call
+  sites) — air, shallow water, and deep water never block the mesher.
+  `{0, 1, 10, 20}` is a slightly wider "non-blocking **feature**" set (adds the transparent
+  feature material, mat 1).
+- **Bit 2 (value 4) is a runtime *variant* bit, not a biome name**, confirmed at two
+  independent sites with the exact same shape:
+  - `mat = 5 + cond*4` → **5 (grass) ↔ 9 (snow-grass)**, `cond` from a threshold + two float
+    compares in the surface decider.
+  - `mat = 0x11 | (cond << 2)` → **17 (rock A) ↔ 21 (rock B)**, same idiom in the chunk
+    builder.
+- **Materials 22-27 are pickable plants/flowers**: the harvest-interaction gate accepts
+  *exactly* that range (`add al,0xEA; cmp al,5`, bound `cmp mat,0x1B; jbe`). Their pickup
+  colour is read straight from the stored voxel's RGB bytes — i.e. **plants have no fixed
+  palette**, their colour is whatever was painted at placement time.
+- **Every material accepts RGB as its in-world base colour**, confirmed three independent
+  ways: the mesher's per-material procedural-noise tint reads the stored RGB; the water
+  colour is applied by directly rewriting the stored blue byte (`b = (b & 0xF9) | 4`) on
+  mat-10 voxels after the base fill, not via a separate "water colour" system; and plant
+  pickup reads the stored RGB for the item's colour.
+- IDs **2, 7, 12-16, 18-19, 28-31** have no confirmed role in the voxel-material system —
+  every earlier candidate hit for these was traced to an unrelated ID space (LCG hash bytes,
+  struct-init constants, item/object DWORD IDs, GUID tags) and retracted. Marked UNVERIFIED,
+  not assumed absent.
+
+### 3b. The full material table
+
+| ID | Name | Colour (0-255) | Status | Notes |
+|---|---|---|---|---|
+| 0 | Air | *(transparent)* | confirmed | non-blocking, sky-clear |
+| 1 | Transparent feature | *(varies)* | confirmed (role only) | "rare colored voxels" — non-blocking but not air |
+| 2 | — | — | **unverified** | no confirmed role found |
+| 3 | Wood | *(varies, no fixed tone confirmed)* | confirmed (role only) | placed/structure wood; groups with {5,9,6} in placement logic; the only surface the detail layer grows *visible* grass/flower sprites on (one citation) |
+| 4 | Foliage | **≈ (4, 69, 48)**, dark green | cited, not independently re-verified | multiple citations call this "the engine's own" default; our own byte-scan for the exact packed tuple found no hit this session — plausibly stored as separate instructions rather than one packed constant |
+| 5 | Grass | *(varies; see §3a variant bit)* | confirmed (role), **contradiction flagged** | three independent, detailed, mechanistic citations say mat 5 = grass (variant 9 = snow-grass via the bit-2 flip); one summary table in the same research elsewhere says "5 = rock (grows no sprites)" — **this project has not resolved that contradiction**; the mechanistic evidence is weighted higher here but both are recorded honestly |
+| 6 | Stone/dirt (default) | observed grayscale **≈ 101-105** | cited, range not exact tone | varies by per-voxel procedural noise around an unconfirmed base; this is the default when no other material applies |
+| 7 | — | — | **unverified** | no confirmed role found |
+| 8 | Bark | **(110, 85, 60)** | **confirmed this session** | independently found in our own canonical 0.2.5 binary: the exact packed `{R,G,B,MAT}` constant appears at 3 evenly-spaced sites (136 bytes apart, `.text`), matching the "three anchored stores, inlined builder band" structure in the source research. A competing cited value, (131, 88, 31), was searched for and got **zero hits** — treated as superseded/incorrect |
+| 9 | Snow-grass | *(varies; variant of 5)* | confirmed (role only) | bit-2 variant of grass |
+| 10 | Shallow/sea water | base fill **(127, 127, 127)**, then blue-tinted | **base colour confirmed this session** | the exact packed constant for the gray base fill is independently present in our canonical binary as a single unique hit; the subsequent blue-channel rewrite (`b = (b & 0xF9) \| 4`) is cited mechanism, not independently re-verified by us this session |
+| 11 | Grass tuft (decoration) | **(110, 117, 160)** | **confirmed this session** | the exact packed `{R,G,B,MAT}` constant (`0x0BA0756E`) is independently present as a single unique hit in our canonical binary — a hardcoded decoration the chunk builder writes at column-top+1 unless the surface material is rock (17/21) |
+| 12-16 | — | — | **unverified** | no confirmed role found |
+| 17 | Rock A | *(varies; see §3a variant bit)* | confirmed (role only) | roads/rings in observed world-editing use; no single fixed tone independently confirmed |
+| 18-19 | — | — | **unverified** | no confirmed role found |
+| 20 | Deep water | *(same water system as 10)* | confirmed (role only) | distinguished from shallow water (10) by the footstep-sound gate (§4) and the transparent-set test |
+| 21 | Rock B | *(varies; variant of 17)* | confirmed (role only) | bit-2 variant of Rock A |
+| 22-27 | Pickable plants/flowers | *(no fixed palette — per-instance)* | confirmed (role) | harvest gate accepts exactly this range; colour is read from the stored voxel, not a material constant |
+| 28-31 | — | — | **unverified** | outside the observed/cited ID range entirely |
+
+### 3c. What "confirmed this session" actually means
+
+Three colours above (bark, water-fill gray, grass-tuft) were **independently re-verified by
+us** against our own canonical `cubeworld-avx2.dll` (SHA256
+`c5c08b24fcc63a692445e9623a882440ca13b6da9241eeea74af5aed95f5c8f2`), separately from the
+prior research that first identified them (which was done against a different, older build).
+Method: pack the cited `{R, G, B, MAT}` byte tuple as a little-endian 32-bit constant and
+raw-byte-scan the executable section for it — exactly the method already used earlier in
+this project to verify the terrain noise permutation table. Results: tuft → exactly 1 hit;
+water-fill gray → exactly 1 hit; bark → exactly 3 hits, evenly spaced 136 bytes apart
+(structurally matching "three anchored stores, inlined builder band"); the competing bark
+value (131, 88, 31) → 0 hits. A 0-hit result for foliage (4, 69, 48) is inconclusive, not a
+refutation — it may be built from separate instructions rather than one packed 32-bit
+constant.
+
+---
+
+## 4. A secondary view: the footstep-sound material mapping
+
+A completely independent classification exists purely for footstep audio (inlined in the
+animation-update function, `cmp mat,0xa` / `cmp mat,0x14` / bitmask `0x100003` special-casing
+mats 0 and 20): step-sound IDs run `grass 0x21-0x24, gravel 0x25-0x28, snow 0x29-0x2c, stone
+0x2d-0x30, water 0x31-0x33` (4 variations each, except water's 3) — confirming mat 10
+("shallow water", hard-cased) and mat 20 ("deep water", bitmask-cased) are both water
+surfaces for sound purposes too, independent corroboration of §3's water classification.
+
+---
+
+## 5. What this viewer renders, and what it doesn't
+
+`web/materials.html` renders one voxel cube per material ID 0-31, using the **exact
+confirmed colour** where one exists (bark, water, grass tuft), a **cited-but-unverified
+representative tone** for roles with a described colour but no independently-confirmed exact
+byte value (foliage, stone/dirt), and a **flat neutral placeholder** (clearly labelled, not
+claimed as real) for every ID marked unverified above. Every entry's status badge
+(`EXACT` / `CITED` / `UNVERIFIED`) is shown directly in the gallery, matching the table in
+§3b — nothing is presented with more confidence than the evidence supports.
+
+## 6. What remains unknown
+
+1. **The mat-5 grass/rock contradiction** (§3b) is not resolved.
+2. **Foliage's exact byte-level colour constant** was not found by this session's byte scan —
+   plausibly stored differently (split instructions, or computed) rather than wrong.
+3. **IDs 2, 7, 12-16, 18-19, 28-31** have no confirmed role at all.
+4. **The water blue-tint rewrite** (`b = (b & 0xF9) \| 4`) is cited mechanism only, not
+   independently re-verified against our canonical binary this session.
+5. **Namespace A/B/C cross-mapping** (if any) remains unestablished (see `docs/BIOMES.md` §1).

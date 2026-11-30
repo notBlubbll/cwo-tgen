@@ -27,10 +27,26 @@ pipeline, with the real place-cell structure lattice overlaid on top.
   procedural naming grammars) is documented in full. Real name, real footprint, real position;
   outside the ~11,000-voxel surveyed window the viewer honestly shows nothing rather than
   fabricate a structure.
+- **Materials**: every voxel MATERIAL byte (0-31) documented in `docs/MATERIALS.md`, with
+  exact colours independently re-verified this session via raw byte-pattern scans against
+  our own canonical binary (bark, water-fill, grass-tuft all confirmed) and every
+  unconfirmed/disputed value honestly labelled rather than guessed.
 - **Seeding**: thoroughly documented in `docs/SEEDING.md` — terrain and structures have
   **no seed parameter** at all (unlike creatures' explicit `body_seed`/`detail_seed`).
   World position itself is the seed: the same coordinates always regenerate the exact same
-  terrain, biome, and buildings, forever, in every build of the game.
+  terrain, biome, and buildings, forever, in every build of the game. `docs/SEEDING.md` §0
+  also disambiguates the three different things this project calls "seed" (world seed, the
+  real per-site name seed, and the emulator-only "custom seed" feature).
+
+## Three viewers
+
+- **`web/index.html`** — the live terrain + structure-overlay viewer described above.
+- **`web/structures.html`** — a dedicated per-kind gallery: browse all 35 named POI kinds in
+  isolation, one at a time, with real naming grammars, sprite/artwork, placement status, and
+  every real recorded example from the survey.
+- **`web/materials.html`** — a dedicated per-material gallery: every voxel material ID
+  rendered as a cube with its best-known real colour and an honest EXACT/CITED/DISPUTED/
+  UNVERIFIED status badge.
 
 ## Live viewer controls
 
@@ -47,15 +63,22 @@ pipeline, with the real place-cell structure lattice overlaid on top.
 
 ```
 web/              the live viewer (Three.js, Cube World pixel GUI — same toolkit as cwo-cgen)
+  index.html       terrain + structure-overlay viewer
+  structures.html  per-POI-kind gallery (docs/STRUCTURES.md §4a)
+  materials.html   per-material gallery (docs/MATERIALS.md §5)
   js/tgen.js       noise + height + biome + colour pipeline (docs/TERRAIN_PIPELINE.md)
   js/structures.js real 0.2.5 POI catalog + 267-site survey data (docs/STRUCTURES.md)
-  js/app.js        the 3D viewer app
+  js/structures-app.js  the structures.html gallery app
+  js/materials-data.js  the 32-material catalog (docs/MATERIALS.md)
+  js/materials-app.js   the materials.html gallery app
+  js/app.js        the index.html 3D viewer app
 tools/
   tgen_reanchor.py 0.2.1 -> 0.2.5 RVA re-anchoring tool (see docs/VALIDATION.md)
 docs/
   TERRAIN_PIPELINE.md   15-stage pipeline, every formula + RVA
   STRUCTURES.md         real 37-kind POI catalog, naming grammars, exact placement math, RVAs
-  SEEDING.md            how terrain/structure "seeding" actually works (no seed — position is the seed)
+  MATERIALS.md          every voxel material ID, confirmed/cited/disputed/unverified colours
+  SEEDING.md            how "seeding" actually works -- world seed vs name seed vs custom seed
   BIOMES.md             tile CLASS byte, surface colour rules (0.2.5-verified only)
   VALIDATION.md         what was independently re-checked in this pass, and how
 ```

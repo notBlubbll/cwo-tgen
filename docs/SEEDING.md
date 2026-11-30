@@ -14,6 +14,29 @@ established about both generations' seeding model.
 
 ---
 
+## 0. Three different things this project calls "seed" — read this first
+
+The word "seed" gets overloaded across this project's data and tooling. Keeping the three
+apart matters, because confusing them leads to wrong conclusions about what changing one
+would actually do:
+
+| | **World seed** | **Name seed** | **Custom seed** |
+|---|---|---|---|
+| What it is | A value that would select *which world* gets generated | A per-site `uint32` that picks *which name string* a specific real POI gets | A *third-party emulator* feature (`cwo+`), not a native engine concept |
+| Exists in the stock 0.2.5 client? | **No** (§1) | **Yes**, confirmed, `docs/STRUCTURES.md` §2 | **No** — it's the emulator's own injected mechanism |
+| Where it lives in this project | N/A — there is nothing to set | `web/js/structures.js`'s `SITES` table, field 6 (`nameSeed`), and `Structures.mix()` | The `cwo+` `seedpatch` injector; visible in the research corpus as e.g. `"seed": 2027` rows in `PointOfInterestSites025.json` |
+| Changes terrain shape? | N/A | No — only which name string a kind/position combination resolves to | **Yes** — it rekeys the 256-byte permutation table in memory, which changes *everything downstream* (height, biome, which tiles become POIs, their kinds) |
+| Used by this viewer? | N/A | Yes — every real site's stored `nameSeed` is the literal value the name formatter (RVA `0x2E69E0`) was called with | **No, deliberately** — `web/js/structures.js` only embeds `seed: null` (stock) rows; the 11 `seed: 2027` rows in the source JSON describe a *different, custom* world and are excluded so terrain and structures in this viewer always describe the same (stock) world |
+
+In short: **this project's terrain and structures are the stock, seedless world.** The only
+"seed" that is a real, confirmed, native 0.2.5 concept is the per-site **name seed** (§2a
+below) — and it only ever picks a name string, never a world layout. "Custom seed" (e.g.
+`2027`) is purely an emulator/community feature layered on top by `cwo+`, described fully in
+§1 below so a reader who encounters it elsewhere in the research corpus understands what it
+actually does.
+
+---
+
 ## 1. Omega 0.2.5 terrain (`cubeworld-avx2.dll`, our `web/js/tgen.js` port)
 
 - **No master/world seed exists in the shipped engine.** Every noise layer reads a
@@ -38,6 +61,39 @@ established about both generations' seeding model.
 - **So what *is* the real "seed" in `cwo-tgen`?** World position. The viewer's `CHUNK X` /
   `CHUNK Z` steppers are the terrain equivalent of `cwo-cgen`'s `BODY`/`DETAIL` seed
   steppers — every chunk coordinate deterministically reproduces its own terrain forever.
+
+### 1a. How a "custom seed" (e.g. `2027`) works, in full — and why this viewer ignores it
+
+Because the stock engine has no seed parameter at all, "giving a world a seed" is entirely
+the `cwo+` emulator's own invention, not something the real Cube World Omega client supports.
+Mechanically, per `CWO-OMEGA-SEEDING.md` (cross-checked again in this project, no
+contradictions found):
+
+1. The emulator's injector (`plus.c`) takes one user-supplied `u32` ("the panel's terrain
+   seed") and runs it through `seed_av(master ^ (slot+1) * 0x9e3779b9)` — the *same*
+   avalanche shape as §1's coordinate hash — once per each of 55 internal slots
+   (`slot = 0..54`), golden-ratio-salted so every slot gets an unrelated-looking derived
+   value from the one input number.
+2. Those 55 derived values are used to **overwrite the stock engine's own hardcoded
+   constants in memory** at process start: the primary/climate/region-field scalars (mostly
+   proven *inert* for world shape by an earlier TLS A/B test — patching them produces a
+   byte-identical world), and — the one lever that actually matters — a **position-keyed
+   keystream XORed byte-for-byte into all 15 in-memory copies of the 256-byte permutation
+   table** this document's §1 already locates at 15 real `.rdata` RVAs.
+3. Because every noise call in the entire pipeline (terrain height, biome, and — per
+   `docs/STRUCTURES.md` §2b — the POI kind-assignment that happens to live inside the same
+   terrain generator) reads that one shared table, rekeying it changes the *entire* world:
+   different heights, different biomes, different tiles becoming POIs, different kinds at
+   different places. This is why "seed 2027" in the research corpus describes a visibly
+   different Irawen-Village-sized village at different coordinates, not just different names.
+
+**Why `web/js/structures.js` only ships `seed: null` (stock) data, never a custom seed's
+data**: this viewer's terrain (`web/js/tgen.js`) uses the engine's own unmodified, stock
+permutation table — it has no code path to apply a `cwo+`-style rekey. If the structure
+overlay mixed in sites surveyed from a *rekeyed* world, the structures would not correspond
+to the terrain this viewer actually renders underneath them. Keeping both to the stock world
+is what makes "terrain and structures share real ground truth" (`README.md`) literally true,
+rather than a coincidence of overlapping two unrelated worlds.
 
 ### The universal coordinate hash (terrain)
 

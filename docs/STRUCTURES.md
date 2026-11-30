@@ -496,6 +496,18 @@ reflection of "we have not captured real data there yet" (the real game certainl
 structures beyond this window). The in-app copy says exactly this when a chunk has no
 recorded site.
 
+### 4a. The dedicated per-kind gallery (`web/structures.html`)
+
+A second, standalone viewer shows every one of the 35 named POI kinds **in isolation**, one
+at a time — the structure equivalent of `cwo-cgen`'s per-creature viewer. For each kind it
+shows: a footprint-sized marker (sized from a real recorded example where the 267-site survey
+has one, otherwise an honestly-labelled generic placeholder size), the full English/German
+name list, the real naming grammar with a "roll a name" button (rolls a real grammar word —
+explicitly *not* claimed to be the exact full-name sentence template, which has not been
+independently decompiled), sprite/artwork, placement-support status, and every real recorded
+example name + footprint from the survey. Filterable by the same settlement/military/dungeon/
+ancient/nature family grouping as the main viewer's minimap.
+
 ---
 
 ## 5. Known RVAs (0.2.5, image base `0x180000000`)
