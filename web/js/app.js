@@ -227,7 +227,45 @@
     geom.setIndex(indices);
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, wireframe: wireframeMode });
     const mesh = new THREE.Mesh(geom, mat);
-    return { mesh, triangles: indices.length / 3, cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
+
+    // FEATURE OBJECTS (the real meaning of class 0xe): a feature tile's record
+    // h marks the TOP of the occupying tree/rock, not ground. Render the feature
+    // as an object: trunk to ~45% of the occupancy, canopy blob to the top.
+    // Shared unit geometry; per-tile boxes (heuristic silhouette, real marker/
+    // heights/positions; the 2019 PlantBuilder/BuildingOak voxel recipes remain
+    // the documented next step for exact species silhouettes).
+    const feats = new THREE.Group();
+    const unit = new THREE.BoxGeometry(1, 1, 1);
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6e553c });
+    const leafMat = new THREE.MeshLambertMaterial({ color: 0x407a38 });
+    const rockMat = new THREE.MeshLambertMaterial({ color: 0x7f7f7f });
+    for (let tz = Math.floor((oz + SAMPLE0) / 16); tz <= Math.floor((oz + CS - SAMPLE0) / 16); tz++)
+      for (let tx = Math.floor((ox + SAMPLE0) / 16); tx <= Math.floor((ox + CS - SAMPLE0) / 16); tx++) {
+        const f = T.featureAt(tx * 16 + 8, tz * 16 + 8);
+        if (!f) continue;
+        const hgt = f.top - f.base;                       // occupancy height (real)
+        const gx = (tx * 16 + 8 - ox) * s, gz = (tz * 16 + 8 - oz) * s;
+        const gy = (f.base - baseY) * s;                  // ground under the feature
+        if (f.kind === "tree") {
+          const trunkH = Math.max(2, hgt * 0.45);
+          const trunk = new THREE.Mesh(unit, trunkMat);
+          trunk.scale.set(3 * s, trunkH * s, 3 * s);
+          trunk.position.set(gx, gy + trunkH * s / 2, gz);
+          feats.add(trunk);
+          const canopyR = hgt * 0.38;
+          const canopy = new THREE.Mesh(unit, leafMat);
+          canopy.scale.set(canopyR * 2.4 * s, canopyR * 2 * s, canopyR * 2.4 * s);
+          canopy.position.set(gx, gy + hgt * s - canopyR * s, gz);
+          feats.add(canopy);
+        } else {
+          const rock = new THREE.Mesh(unit, rockMat);
+          rock.scale.set(hgt * 0.9 * s, hgt * 0.75 * s, hgt * 0.9 * s);
+          rock.position.set(gx, gy + hgt * 0.375 * s, gz);
+          rock.rotation.y = (tx ^ tz) & 3;
+          feats.add(rock);
+        }
+      }
+    return { mesh, feats, triangles: indices.length / 3, cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
   }
 
   function markerSprite(color, label, small) {
@@ -297,38 +335,61 @@
     })));
     const built = buildChunkMesh(cx, cz);
     modelRoot.add(built.mesh);
+    modelRoot.add(built.feats);
     const structNodes = [];
 
     const STRUCT_SCALE = VOXEL_SCALE * 8; // structure-builder.js's "block unit" ~= 8 world voxels
 
     if (showStructures) {
+      // LAYER 1 — REAL GENERATED PLACES (Places2019's 1:1 decision chain + the 2019
+      // StructureBuilder profiles via RealStructures). Every place cell overlapping
+      // the view contributes its real place (site, castle grid, tower, tree, ...).
+      const P = window.Places2019, RS = window.RealStructures;
+      const env = P.defaultEnv();
+      const pc0x = Math.floor(ox / P.BLOCKS_PER_PLACE) - 1, pc1x = Math.floor((ox + CS) / P.BLOCKS_PER_PLACE) + 1;
+      const pc0z = Math.floor(oz / P.BLOCKS_PER_PLACE) - 1, pc1z = Math.floor((oz + CS) / P.BLOCKS_PER_PLACE) + 1;
+      let realCount = 0;
+      for (let cyc = pc0z; cyc <= pc1z; cyc++) {
+        for (let cxc = pc0x; cxc <= pc1x; cxc++) {
+          const site = RS.siteFor(cxc, cyc, env);
+          if (!site) continue;
+          const vox = RS.emit(site, env);   // absolute world-unit coords, c 0..255
+          if (!vox || !vox.length) continue;
+          realCount++;
+          // group anchored at the site centre; blocks in 8-unit units
+          const cxw = site.center.x, czw = site.center.y;
+          const groundHq = T.hqOf(cxw, czw);
+          const groundY = (T.quantY(groundHq) - built.baseY) * VOXEL_SCALE;
+          const group = new THREE.Group();
+          group.position.set((cxw - ox) * VOXEL_SCALE, groundY, (czw - oz) * VOXEL_SCALE);
+          const rows = [];
+          let topZ = 1;
+          for (const v of vox) {
+            const bx = Math.round((v.x - cxw) / 8), by = Math.round((v.y - czw) / 8), bz = v.z;
+            if (bz > topZ) topZ = bz;
+            rows.push([bx, bz, by, v.c[0] / 255, v.c[1] / 255, v.c[2] / 255]);
+          }
+          addStructureVoxels(group, rows, STRUCT_SCALE);
+          const tint = "#" + S.familyColor(site.type % 37).toString(16).padStart(6, "0");
+          const sprite = markerSprite(tint, site.typeName + (site.envType ? "+" + site.envType : ""));
+          sprite.position.y = (topZ + 2) * STRUCT_SCALE + 1.2;
+          group.add(sprite);
+          modelRoot.add(group);
+          const info = { name: site.typeName, selector: site.type % 37, cx: cxw, cz: czw,
+                         w: 0, d: 0, real: true, builtHeight: topZ * STRUCT_SCALE, builtGroundY: groundY };
+          structNodes.push({ group, info });
+        }
+      }
+      // LAYER 2 — SURVEY WITNESSES (267 recorded 0.2.5 site records): name plaque at
+      // ground level, so real recorded sites stay visible alongside generated places.
       for (const p of sites) {
         const localX = (p.cx - ox) * VOXEL_SCALE, localZ = (p.cz - oz) * VOXEL_SCALE;
         const groundHq = T.hqOf(p.cx, p.cz);
         const groundY = (T.quantY(groundHq) - built.baseY) * VOXEL_SCALE;
-        const group = new THREE.Group();
-        group.position.set(localX, groundY, localZ);
-        // Representative multi-block reconstruction (walls/roof/towers/etc, real confirmed
-        // materials, real fixture-prop labels) -- NOT the decompiled real geometry, which
-        // doesn't exist yet. See js/structure-builder.js header and docs/STRUCTURES.md §3/§4a.
-        const family = S.familyOf(p.selector);
         const colorHex = S.familyColor(p.selector);
-        const rec = window.StructureBuilder.build(p.selector, p.w, p.d, p.nameSeed, family);
-        addStructureVoxels(group, rec.voxels, STRUCT_SCALE);
-        let topY = 1;
-        for (const [, y] of rec.voxels) if (y > topY) topY = y;
-        for (const f of rec.fixtures) {
-          const fs = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), f.label, true);
-          fs.position.set(f.x * STRUCT_SCALE, (f.y + 1) * STRUCT_SCALE + 0.3, f.z * STRUCT_SCALE);
-          group.add(fs);
-        }
-        const sprite = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), p.name);
-        sprite.position.y = (topY + 2) * STRUCT_SCALE + 1.4;
-        group.add(sprite);
-        modelRoot.add(group);
-        p.builtHeight = topY * STRUCT_SCALE;
-        p.builtGroundY = groundY;
-        structNodes.push({ group, info: p });
+        const sprite = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), p.name, true);
+        sprite.position.set(localX, groundY + 0.8, localZ);
+        modelRoot.add(sprite);
       }
     }
 

@@ -443,13 +443,17 @@
     return baseH + (landw / wr > 0.5 ? 1 : 0);
   }
 
-  // ---- Height for rendering: REAL record-driven terrace (2026-11-30).
-  // Every 16x16-voxel tile's ground height IS its record's h (529/529 live-DLL
-  // verified, docs/TERRAIN_DECOMP.md §8). The game's intra-tile shaping lives in
-  // the chunk builder's interior (FUN_1804d3ab0, interior not yet decoded) -- until
-  // then the viewer renders the honest per-record terrace: nearest owning tile's
-  // real height, with a 2-tile-wide ease at tile borders to avoid aliasing cliffs.
-  // Site footprints flatten to the site's base (stamping, see sitesForFlatten). ----
+  // ---- Height for rendering: coverage-weighted ground blend (the real chunk-
+  // surface shape, 2026-11-30). Decompile basis: FUN_18036d650 / FUN_1804e5010
+  // integrate neighbouring 16x16 tiles with weight (overlap_fraction)^2 over a
+  // 2-tile window; FUN_1804d3ab0 lays the interpolated surface. CRITICAL: a
+  // feature tile's h includes +100 of FEATURE OCCUPANCY (tree/rock top), NOT
+  // ground — ground = h - 100 there, and the feature itself renders as an
+  // OBJECT (app.js). Without this, lone feature tiles become 100-tall pillars.
+  function tileGround(tx, tz) {
+    const r = tileRec(tx, tz);
+    return r.k === 0xe ? r.h - FEAT_RAISE : r.h;
+  }
   // Site-footprint flattening (viewer application of the real placement: a site's
   // rect is flat ground in-game — the stamper writes kind bits and the mesh stage
   // solves a flat base). app.js registers real site rects per chunk via setFlatSites.
@@ -468,18 +472,30 @@
   function heightRaw(x, z) {
     const flat = flatAt(x, z);
     if (flat !== null) return flat;
+    // 2-tile window centred on the point, coverage^2 weights (the b110/decompile
+    // sampler loop shape: overlap products, squared, normalized)
+    const gx = Math.floor((x - 16) / 16), gz = Math.floor((z - 16) / 16);
+    let sum = 0, wsum = 0;
+    for (let tz = gz; tz <= gz + 2; tz++) for (let tx = gx; tx <= gx + 2; tx++) {
+      const ovx = Math.min(tx * 16 + 16, x + 16) - Math.max(tx * 16, x - 16);
+      const ovz = Math.min(tz * 16 + 16, z + 16) - Math.max(tz * 16, z - 16);
+      if (ovx <= 0 || ovz <= 0) continue;
+      const f = ovx * ovz / 256, w = f * f;
+      sum += w * tileGround(tx, tz); wsum += w;
+    }
+    return wsum > 0 ? sum / wsum : tileGround(gx + 1, gz + 1);
+  }
+  // Per-tile feature info for OBJECT rendering (class 0xe = tree/rock marker).
+  function featureAt(x, z) {
     const tx = Math.floor(x / 16), tz = Math.floor(z / 16);
     const r = tileRec(tx, tz);
-    let h = r.h;
-    // border ease: average with neighbours when within 3 voxels of a tile edge
-    const lx = x - tx * 16, lz = z - tz * 16;
-    let samples = 1, sum = h;
-    if (lx < 3)      { sum += tileRec(tx - 1, tz).h; samples++; }
-    if (lx > 12)     { sum += tileRec(tx + 1, tz).h; samples++; }
-    if (lz < 3)      { sum += tileRec(tx, tz - 1).h; samples++; }
-    if (lz > 12)     { sum += tileRec(tx, tz + 1).h; samples++; }
-    if (samples > 1) h = sum / samples;
-    return h;
+    if (r.k !== 0xe) return null;
+    return {
+      tx, tz,
+      base: r.h - FEAT_RAISE,   // ground under the feature
+      top: r.h,                 // canopy/rock top (the record's real meaning)
+      kind: r.cA >= 0.5 ? "tree" : "rock",  // viewer heuristic (channelA split), documented
+    };
   }
   function hqOf(x, z) { const h = heightRaw(x, z); return h <= 0 ? 0 : Math.trunc(h + 0.5); }
   function quantY(hq) { return hq > SEA ? Math.floor(hq / 16) * 16 + 16 : Math.floor(hq / 16) * 16; }
@@ -538,7 +554,7 @@
     waterCov, waterCol, landCol, waterFactor, zoneEdgeCov,
     biomeAt, BIOME_NAMES, CLASS_NAMES, isWaterClass,
     mix3, warpTile, macroHeightTile, nineCellGate, lowground,
-    setFlatSites,
+    setFlatSites, featureAt, tileGround,
     clearCaches() { ZC.clear(); TRC.clear(); HC.clear(); WC.clear(); },
   };
 })(window);
