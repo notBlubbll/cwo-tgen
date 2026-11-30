@@ -65,17 +65,74 @@ under the mutex, if ready bit0 set, swap staged->live
 mesh-id swap (+0x10 <-> +0x5259c, old released via pool `DAT_180712b68`),
 then clear both ready flags.
 
-## 2. Exploration / fog-of-war (`map_exploration025`, 0x208 bytes)
+## 2. Exploration / fog-of-war — AND how the minimap "reveals" (0.208-byte mask)
 
-- **Discovery cells span 256 world units**; `rows[y & 63]` holds the x bits
-  (64 x 64 bits). `origin_x/origin_y` anchor the window.
-- The renderer rounds the view to a `32*LOD` tile and requests offsets
-  -3..+3; the HUD adds a half-tile before rounding, the open map does not.
-  Maximum span 57 discovery cells, so 64 rows suffice.
-- Cache revision consumed by draw: `(1 << 62) | (origin_y << 24) | origin_x`
-  — changes with the displayed WINDOW, not per frame (fewer invalidations).
-- `replicated::area_exploration_buffer` is server-replicated player state:
-  never write it from outside (CWO+ rule baked into the mod headers).
+**RTTI-confirmed real names** (baseline-build RTTI scan, prior session):
+`plasma::replicated::area_exploration_buffer_const`,
+`plasma::world_map::draw`, `plasma::world_map::map_tile`,
+`plasma::sprite_manager::get_icon_sprite` — the game's UI library is
+"plasma"; the mod's identifications below are the REAL symbols, not guesses.
+
+### 2a. The stock reveal data path (how exploring paints the map)
+
+```
+character's replicated::area_exploration_buffer   (0x208B, server-replicated)
+  = { u64 rows[64]; u32 origin_x, origin_y; }
+  · a DISCOVERY CELL spans 256 world units (>>8); rows[y & 63] holds the x bits
+  · crossing into a new 256x256 cell marks that cell's bit (setter lives in
+    the replicated-state update path; not yet decompiled)
+        ↓ the map tile JOB COPIES the entire argument (AVX2 32B copies, 0x4b637e)
+bake FUN_1804a1ce0  →  memcpy(tile + 0x52390, mask_param, 0x208)
+        ↓
+draw FUN_1804b3fe0 masks the freshly-baked terrain by the stored explored
+bits (1 = revealed) and consumes the CACHE REVISION
+  revision = (1 << 62) | (origin_y << 24) | origin_x
+  · the revision changes with the DISPLAYED WINDOW, not every frame
+    (panning within a window never invalidates the baked tiles)
+        ↓
+REFRESH: when the revision changes, the stock refresh compares discovery
+cells and re-bakes only affected tiles (refresh job call site 0x4c24dd).
+The tile keeps a PRIVATE comparison copy of the mask and marks processed
+cells with  rows[cy & 63] &= ~(1ULL << (cx & 63))  — change-tracking on the
+copy; the PLAYER's replicated mask is never touched by the tile pipeline.
+```
+
+Window math (`revealed_origin`, from the mod's offset-verified reimplementation):
+the renderer rounds the view coordinate to a `32*LOD` tile and requests
+offsets -3..+3 around it; the HUD adds HALF a tile before rounding, the open
+map does not. Maximum span at LOD 64 is 57 discovery cells, so rounding the
+left edge down by up to 7 cells still fits all 64 rows and reduces cache
+invalidations while panning. Origin clamps to `0x1000000 - 64` (the world is
+0x1000000 world units = 65536 discovery cells across).
+
+### 2b. The CWO+ reveal hook (what WE built on this, working 2026-11)
+
+`map_reveal025.h` (companion mod) turns the mechanics above into the
+`CWO_MAP_REVEAL=1` full-reveal feature:
+
+- Launched via env var (`GameService.cs`: `psi.Environment["CWO_MAP_REVEAL"] =
+  PlusAllowedMode(launchMode) ? "1" : "0"`).
+- `draw_revealed_map` (patched in front of `world_map::draw`) builds a local
+  `map_exploration025 visible`, memsets ALL rows to 0xff (everything
+  revealed), recomputes plausible origins with `revealed_origin(view_x/
+  view_y, tile_scale, fullscreen)`, substitutes the pointer, and bumps the
+  revision to `(1 << 62) | (origin_y << 24) | origin_x` so every displayed
+  window still gets exactly one cache generation (mode hooks XOR higher bits:
+  `1<<61` creature-test, `1<<60` + matdebug revision mul for the material
+  gallery).
+- Attachment is build-checked and offset-verified: call site `0x181067`
+  must be an `e8` rel32 whose target equals `0x4b3fe0`; PE checks
+  TimeDateStamp `0x6afa22ab` and SizeOfImage `0x751000` (baseline:
+  `0x16662b` → `0x482220`, `0x6afa22aa`, `0x71f000`); the trampoline is
+  allocated NEAR the module (pm_alloc_near) and the original
+  `stock_map_draw` kept for passthrough.
+- Same relay pattern for tiles: initial job `0x4c1fc8` + refresh job
+  `0x4c24dd` both → bake `0x4a1ce0`, mesher call `0x4af83c` → `0x4b0ae0`;
+  the substituted surface stages into `map_tile025` immediately before the
+  native mesh submission (crop 32x32 at (2,2), storage index (4,4)).
+
+Polarity recap: in the buffer, **bit set = revealed**; the tile-private copy
+inverts this as "processed" markers; the mod's 0xff fill = reveal everything.
 
 ## 3. Minimap ICONS — `terrain_icons[64][24]`
 
@@ -187,6 +244,8 @@ widget layer, not map icons — see STRUCTURES.md §1b.
 | 0x484000 / 0x484a60 / 0x484f70 | region water / elevated / land colour pairs |
 | 0x4c1fc8 / 0x4c24dd | bake job call sites (initial + refresh) |
 | 0x4af83c | mesher call site |
+| 0x181067 | `world_map::draw` call site (e8 rel32 -> 0x4b3fe0; mod patch point) |
+| 0x4b637e | tile-job's 32B AVX2 copy of the exploration argument |
 
 Bake job struct (queue): 0xc00-byte stride entries, sentinel 0x7fffffff at
 +0xc06c, status=2 completion signal + `_Cnd_broadcast`.
@@ -201,6 +260,10 @@ Bake job struct (queue): 0xc00-byte stride entries, sentinel 0x7fffffff at
    its region iteration (0x24 stride), commit and overlay params are
    confirmed, the icon-quad emission details are not.
 3. Region LABEL/name bytes inside `regions[32][36]` (36B record) not decoded.
-4. CWO+ mod headers assert TimeDateStamp `0x6afa22ab` / SizeOfImage
-   `0x751000` for the compatible AVX2 build; the current release file hashes
-   `574fe21b…` (extractor-canonical `AVX`), directory names remain stale.
+4. The discovery bit-SETTER (marking a cell as the player crosses into it)
+   lives in the replicated-state update path and is not yet decompiled; its
+   effect (buffer bits + revision-driven re-bake) is fully documented in §2a.
+5. Build provenance: the CWO+ mod headers assert TimeDateStamp `0x6afa22ab` /
+   SizeOfImage `0x751000` for the compatible AVX2 build; the current release
+   file hashes `574fe21b…` (extractor-canonical `AVX`); stale directory
+   names recorded as-is.
