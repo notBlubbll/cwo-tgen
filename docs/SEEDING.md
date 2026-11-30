@@ -41,7 +41,9 @@ actually does.
 
 - **No master/world seed exists in the shipped engine.** Every noise layer reads a
   **hardcoded** 256-byte permutation table (`a18`) plus hardcoded per-layer float offsets
-  (e.g. `8411122.0`, `884646.0`, `12333.0`) baked into `.rdata`/`.text`. There is no code
+  (e.g. the 0.2.5-decoded `8982.0/10074.0/5663.0/60293.0` warp pair, `76363.0/53354.0`
+  height pair, `12333.0/3984.0` blend pair — full table in `docs/TERRAIN_DECOMP.md`) baked
+  into `.rdata`/`.text`. There is no code
   path that XORs a player- or server-supplied seed into these tables.
 - **Revalidated 2026-11-30**: the exact 256-byte permutation table used by the already-shipped
   `voxelworld.html` terrain explorer (`STOCK_A18` in `web/js/tgen.js`) was re-extracted directly
@@ -55,9 +57,9 @@ actually does.
 - **What *does* vary a generated world today**: the `cwo+` emulator's own `seedpatch`
   injector (a THIRD-PARTY tool in this project, not game logic) rekeys those 15 `.rdata`
   copies in-memory per launch from one user-supplied `u32`. That is an emulator-side
-  convenience, not a feature of the real Omega client — see `CWO-OMEGA-SEEDING.md` in the
-  main `CWO` research tree for the full writeup (re-confirmed consistent in this pass, no
-  contradictions found).
+  convenience, not a feature of the real Omega client — **the full master-seed/child-seed
+  system (derivation, patch tiers, mod workflow, alternatives, meaning) is documented in
+  `docs/MASTERSEED.md`**.
 - **So what *is* the real "seed" in `cwo-tgen`?** World position. The viewer's `CHUNK X` /
   `CHUNK Z` steppers are the terrain equivalent of `cwo-cgen`'s `BODY`/`DETAIL` seed
   steppers — every chunk coordinate deterministically reproduces its own terrain forever.
@@ -66,8 +68,7 @@ actually does.
 
 Because the stock engine has no seed parameter at all, "giving a world a seed" is entirely
 the `cwo+` emulator's own invention, not something the real Cube World Omega client supports.
-Mechanically, per `CWO-OMEGA-SEEDING.md` (cross-checked again in this project, no
-contradictions found):
+Mechanically (**full derivation, patch-tier map and mod workflow in `docs/MASTERSEED.md` §1-2**):
 
 1. The emulator's injector (`plus.c`) takes one user-supplied `u32` ("the panel's terrain
    seed") and runs it through `seed_av(master ^ (slot+1) * 0x9e3779b9)` — the *same*

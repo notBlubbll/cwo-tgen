@@ -84,9 +84,10 @@ docs/
   TERRAIN_DECOMP.md     AUTHORITATIVE: FUN_180114f70 chain + structure-detail chain, fully decompiled
   MINIMAP.md            minimap tiles (map_tile025), fog-of-war, icons <-> structure sprite table
   WORLD_AND_COORDINATES.md  real world size (0x1000000), coordinate domains, height regime, arena/POS
+  MASTERSEED.md         the full master-seed/child-seed system: derivation, patch tiers, mod workflow, meaning
   STRUCTURES.md         real 37-kind POI catalog, naming grammars, exact placement math, RVAs
   MATERIALS.md          every voxel material ID, confirmed/cited/disputed/unverified colours
-  SEEDING.md            how "seeding" actually works -- world seed vs name seed vs custom seed
+  SEEDING.md            seed terminology: world seed vs name seed vs custom seed, viewer policy
   BIOMES.md             tile CLASS byte, surface colour rules (0.2.5-verified only)
   VALIDATION.md         what was independently re-checked in this pass, and how
 ```
