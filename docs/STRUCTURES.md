@@ -748,3 +748,63 @@ address form, saturation, span scale (~52-70, matching the capture). Flagged UNC
 inline: the exact four-sample composition order into the gate terms (modeled, labeled) and
 DAT_1804fe4e4xDAT_180501d28 (sampler weight, not yet extracted). The captured store remains
 the authoritative geometry; the procedural port is the mechanics reconstruction.
+
+---
+
+## 13. The complete generation pipeline (decoded 2026-12-01)
+
+Full spec with line citations: .opencode-findings/cwo-tgen-structure-pipeline-complete.md.
+Every structure is decided in a TWELVE-STAGE plan-then-emit pipeline, all offline:
+
+1. **Orchestrator** FUN_1804d3ab0 (section generator, = 0.2.1's 0x4BB2B0 +0x18800):
+   per-area caches stride 0xc060 (dual 64x64 cell/column records), lookup table
+   0x180c00 keyed by the 64-bit hash (x^-0xae502812aa7333)(x^-0x3b314601e57a13ad)>>0x21.
+2. **Tile dispatcher** FUN_18022f120: zero-inits TWO 64x64 cell planes (init dword
+   0x10000f600007f7f, flag 0x400), evaluates proven macro tile FUN_180114f70, then
+   routes: flag=1 or record type 0xd -> POI placer + finalizer; default -> ordinary filler.
+3. **Biome region** FUN_1802012e0 (368-byte context; head only decoded).
+4. **POI placer** FUN_18022f2d0: candidate lattice %0x3c(60)/%0x38(56)+4 with nine halo
+   salts (0xf935f0a2, 0x52e81374, 0xe2df88f1, 0x3c91abc3, 0xf8c5853, 0x693e7b25,
+   0xd1610573, 0x2b132845, 0x210adbd1, 0x7abcfea3); relaxation FUN_1801b3ae0 at five
+   cells; 8-neighbor squared-distance yield tests (salts 0x599e952f/0x43af8784);
+   4-lane shape-bitvector from DAT_1805131f0..fc.
+5. **Ordinary filler** FUN_180237280: sizer FUN_18024f9b0, then FARM-FIELD STRIPS -
+   variant 5 rows at +0xc0..+0x2c0 step 0x40: record +0x1b=5, +0x1c=level, kind-7/8/9
+   cells cleared. Villages carry real field strips as type-5 cells.
+6. **Plan recorder** FUN_1802517f0: 4 edge-neighbor validations (directional salts
+   0x14cfc2cf/0x2b262a80/0x34395c85/0xc647156 pairs), macro eval, wall-CONNECTIVITY
+   mask bits 1/2/4/8 at +3, variant buckets via %100 (salt 0x6e53a3cb, +0xc9021a60)
+   with percentile thresholds (0x2c/0x4f/0x5c; 0x27/0x47/0x57; 0x1d/0x2c/0x4b/0x5d).
+7. **Footprint stamper** FUN_18025a040: two quadrants via FUN_18025a810 + FUN_180268700,
+   flags +0x16/+0x17 |= 1<<lane, occupancy u16 +0xa &= ~(0xf<<(quad<<2)) per quadrant.
+8. **Wall-layout resolver** FUN_1801b3e10 (monolithic inline, NO calls): dimension table
+   DAT_1805104b0/aux DAT_1805104f0 (9 entries), room sizes k*5+1 (THE 5-VOXEL MODULE),
+   orientation 0-3 mirror ladders (+1/+6/+8/+0xb/+0xd/+0x10/+0x12/+0x13 offsets, axes
+   swapped per orientation, difference-vs-raw flips by hash bits), height guards
+   0x1f9/0x1fa; in-place writes: +0x1a &= 0xe0, level u16 assigned, types cleared,
+   u16 +0x13 = 2 = THE WALL-RING TAG that every later consumer tests as (& 0xfe)==2.
+9. **Path strokes + corridors** FUN_180254500: realm-salted stroke state 0x988f0ba4,
+   door keeper FUN_180116e60 gate, plane-B endpoint scan (stride 0x18/0x600), edge
+   records max 32 (dir u16 0xff/1/0xff00/0x100, position-weighted salts 0x4409f398/
+   0x71aed02a/0xb5b8c3c2, advancing 0x27d4eb2f/col + 0x165667b1/row), corridor carve +
+   doorway flags (+0x14 = (+0x14&0xf8)|4), MST via FUN_18026ac20 (Kruskal consume-cheapest).
+10. **Relaxation** FUN_1801b3ae0: 64x64, radius 14 (sq 196), average-then-smooth level
+    u16 toward the neighborhood mix, damp poly v^2*3-v^3*2, type byte proportionally reduced.
+11. **Finalizer** FUN_180236130: interior resets, type-7 erosion ladder across both
+    planes, ground-mark +0x13=4 for empty cells (level < 0x1fe), ROOM DISCOVERY flood
+    fill (bitmap 4096) with probes FUN_18023a9d0.
+12. **Emitters** (documented in section 12): kind 7/8/9/11 building shells via the four
+    FUN_1800e2850 noise copies + ellipse gates + FUN_1800e1d90 color coder + FUN_1801143a0
+    store writer; vegetation pass (kinds 1/3/4/5/6) with density probe FUN_1804e9240
+    (near-255 check), radii r*2+3, identical lock-buffer plumbing.
+
+**Cell record (0x18 stride, canonical map):** +0 u32 value | +6 u16 level | +8/+9 u8 plane
+markers | +0xa u16 quadrant-occupancy nibbles | +0xc/+0xd corridor tag | +0xe/+0xf probes |
++0x10 u16 POI kind | +0x12 u8 type (1 room, 2 shaped, 4 door, 5 field, 7/8/9 building,
+0xa probe) | +0x13 u8 flags (0x20 solid, 0x40 water-shadow, 1/2/4/8 wall directions) |
++0x14 u8 building kind | +0x16/+0x17 occupancy-or | +0x1b stamped type | +0x1c level-stamp |
++0x1d ring bits (2 wall-ring, 4 doorway).
+
+**Still not decoded (explicit):** FUN_1802012e0 lane details, FUN_18025a810 (49KB) and
+FUN_1802507a0 (28KB) bodies, FUN_18024f9b0 sizer, FUN_18023a9d0/FUN_1804e9240 probe
+formulas, FUN_18022f2d0 winner-stamping walk after L389.
