@@ -19,7 +19,13 @@ FUN_18022f120(worldTileX, worldTileZ, outRecords[], forceFlag)
  ├── branch on the class byte / forceFlag:
  │    ├─ class 0xd or force=1 → FUN_18022f2d0(ctx, x, z, out, poiFlag)   POI placer (§7)
  │    │                         └── FUN_180236130(...) post pass
- │    └─ otherwise            → FUN_180237280(...) ordinary tile filler (§8, pending)
+ │    └─ otherwise            → FUN_180237280(...) ordinary tile filler (§7a)
+ │                              ├─ FUN_18022f2d0(...) POI placer (class-conditioned)
+ │                              ├─ FUN_18024f9b0 site validator (21x21 clear-space scan)
+ │                              ├─ FUN_18025a040 footprint stamper (rect kind-bits)  (§7b)
+ │                              │    └─ FUN_180268700 quadrant/extent picker
+ │                              ├─ FUN_1802507a0/2517f0/254500 detail wrappers
+ │                              └─ FUN_180236130(...) post pass
 ```
 
 Coordinates: FUN_18022f120/FUN_180114f70 take **16x16-voxel tile indices**
@@ -226,6 +232,55 @@ deferred — this is the next big read):
 
 `FUN_180236130` (size 4227) runs afterwards as the post pass;
 `FUN_180237280` (size 7622) is the ordinary (non-POI) tile filler.
+
+### 7a. FUN_180237280 decoded — BOTH paths converge on the same placement machinery
+
+`void FUN_180237280(int px, int pz, char* tilesOut)` (7622B, fully decompiled):
+
+- Builds the 3x3 site context (`FUN_1802012e0`).
+- **Calls the POI placer itself**: `FUN_18022f2d0(ctx, px, pz, tiles,
+  (byte)(tiles[4] - 0x14) < 0xfb)` — i.e. the ordinary path ALSO emits POIs,
+  gated by a class-byte condition (record byte +4, one minus 0x14 wrapping
+  under 0xfb).
+- Runs the placement detail helpers (see §7b), then `FUN_180236130(post,1)`.
+
+### 7b. The structure-detail chain (decompiled 2026-11-30, this batch)
+
+Helpers reached from FUN_180237280 / FUN_1802507a0 (files in `re/decomp/`):
+
+- **FUN_18024f9b0** (1574B): site validator — evaluates the base tile
+  (`FUN_180114f70`), water-class test `(cls - 0xf) < 5`, hash-divided size
+  roll clamped `min(max(size, LO) + INC, HI)`, then scans a 21x21 record
+  neighborhood requiring every neighbor halfword@+6 `>= 0x1fd` (509) — the
+  real "needs clear space" rule.
+- **FUN_18025a040** (995B): THE FOOTPRINT STAMPER — rolls extents/mod-6
+  sub-position from the golden-ratio hash family
+  (`(seed + 0x9e3779b9)`,`(seed + 0x85ebca6b)` mixed `*9`, `*0x27d4eb2d`,
+  `>>0xf`), fetches a rectangle via `FUN_180268700`, then loops the rect rows
+  writing `record[x,z*0x18].byte +0x16 |= (1 << (pos & 0x1f))` (setting KIND
+  bits) and `record.u16 +0x10 &= ~(0xf << ((nibble & 7) << 2))` (clearing a
+  4-bit channel sub-field). Two adjacent placements (offsets +7/+0xe) via a
+  flip roll. Packed index `(z & 0x3f) << 6 | (x & 0x3f) * 0x18`.
+- **FUN_180268700** (603B): site quadrant/extent picker —
+  `FUN_1802693b0(seed, flip, shape)` rolls a QUADRANT 0-3 moving the anchor
+  `(x+1,z+7)/(x+7,z+13)/(x+13,z+7)/(x+7,z+0)`; xorshift salt ladder
+  (`0x68e31da4 / 0x1b56c4e9 / 0x85ebca6b / 0xc2b2ae35 / 0x27d4eb2f /
+  0x165667b1` — the stock-site extractor's exact hash family) rolls extent
+  bits; outputs rect `{x0, z0, w_bits = r|2, ..., flipped flags}`.
+- **FUN_1802507a0** (4138B): wrapper — tile context (`FUN_180259250`), thunk
+  compare (`thunk_FUN_1804f04a0`), then stamps via `FUN_18025a040`.
+- **FUN_1802517f0** (1568B): validation wrapper — `FUN_180269640/930/9c30`
+  family + base-tile eval.
+- **FUN_180254500** (5743B): stroke/path-like placer — base tile +
+  `FUN_180116e60` (another gate variant) + `FUN_18026ac20` validator + FOUR
+  `FUN_18026aff0(x, z, bit, axis, 8|0x10, 1|2, seed)` segment calls (widths
+  8/0x10, two axes) — reads as road/path quarter-strokes.
+- **FUN_1801b3ae0** (789B) / **FUN_1801b3e10** (27156B): record appliers
+  (small setter; large applier/serializer — pending read).
+
+Remaining untranslated: FUN_18022f2d0's interior (kind-choice arithmetic),
+FUN_1801b3e10, FUN_180259250, FUN_180269640/930/9c30/ac20/aff0/25a810 leaf
+helpers, FUN_180236130 post pass.
 
 ## 8. Mapping to `web/js/tgen.js`
 
