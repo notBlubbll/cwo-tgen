@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CWO-TGEN — Cube World Omega Terrain &amp; Structure Generator</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="loading">
+    <div class="spinner"></div>
+    <p id="load-status" class="px-s">LOADING TERRAIN ENGINE...</p>
+  </div>
+
+  <div class="app">
+    <header class="topbar cw-panel">
+      <div class="brand">
+        <h1 class="px">OMEGA TERRAIN</h1>
+        <span class="sub px-s">LIVE 1:1 WORLD GENERATOR + STRUCTURE LATTICE</span>
+      </div>
+      <nav class="top-links">
+        <a class="cw-btn" href="https://github.com/notBlubbll/cwo-tgen" target="_blank" rel="noopener">GITHUB</a>
+        <a class="cw-btn" href="https://github.com/notBlubbll/cwo-tgen/blob/main/docs/TERRAIN_PIPELINE.md" target="_blank" rel="noopener">PIPELINE</a>
+        <a class="cw-btn" href="https://github.com/notBlubbll/cwo-tgen/blob/main/docs/STRUCTURES.md" target="_blank" rel="noopener">STRUCTURES</a>
+        <a class="cw-btn" href="https://github.com/notBlubbll/cwo-tgen/blob/main/docs/SEEDING.md" target="_blank" rel="noopener">SEEDING</a>
+      </nav>
+    </header>
+
+    <aside class="sidebar cw-panel">
+      <div class="sidebar-head">
+        <div class="sidebar-title px-s">
+          <span>BIOME LEGEND</span>
+        </div>
+        <div class="legend-list" id="biome-legend"></div>
+      </div>
+      <div class="sidebar-head" style="border-top:2px solid rgba(255,255,255,.08)">
+        <div class="sidebar-title px-s">
+          <span>PLACE TYPES (47)</span>
+          <span id="struct-count">0</span>
+        </div>
+        <div class="struct-list" id="struct-list"></div>
+      </div>
+    </aside>
+
+    <main class="viewport-wrap cw-panel">
+      <div id="viewport">
+        <canvas id="viewer-canvas"></canvas>
+        <div class="hud-overlay cw-panel">
+          <h2 id="hud-title" class="px">CHUNK (0, 0)</h2>
+          <p id="hud-sub" class="px-s">REAL 0.2.5 TERRAIN · 1 CHUNK = 576×576 UNITS</p>
+        </div>
+        <button type="button" class="cw-btn nav-arrow nav-prev" id="btn-prev" title="West (←)">&lt;</button>
+        <button type="button" class="cw-btn nav-arrow nav-next" id="btn-next" title="East (→)">&gt;</button>
+        <div class="hud-hint">DRAG: ORBIT · RIGHT-DRAG: PAN · SCROLL: ZOOM · ARROWS: MOVE CHUNK</div>
+      </div>
+      <div class="toolbar">
+        <button type="button" class="cw-btn" id="btn-reset">RESET</button>
+        <button type="button" class="cw-btn" id="btn-rotate">ROTATE</button>
+        <button type="button" class="cw-btn" id="btn-wireframe">WIRE</button>
+        <button type="button" class="cw-btn" id="btn-grid">GRID</button>
+        <button type="button" class="cw-btn" id="btn-structures">STRUCTURES</button>
+        <button type="button" class="cw-btn" id="btn-light">LIGHT: STUDIO</button>
+        <button type="button" class="cw-btn" id="btn-shot">SHOT</button>
+      </div>
+    </main>
+
+    <aside class="inspector cw-panel">
+      <section class="section">
+        <h3 class="px-s">
+          <span>WORLD POSITION</span>
+          <button type="button" class="cw-btn" id="btn-rand-pos" style="font-size:14px;padding:0 6px">RAND</button>
+        </h3>
+        <div class="coord-row">
+          <label for="coord-x">CHUNK X</label>
+          <button type="button" class="cw-btn step-btn" id="x-prev">&lt;</button>
+          <input type="text" id="coord-x" value="0">
+          <button type="button" class="cw-btn step-btn" id="x-next">&gt;</button>
+        </div>
+        <div class="coord-row">
+          <label for="coord-z">CHUNK Z</label>
+          <button type="button" class="cw-btn step-btn" id="z-prev">&lt;</button>
+          <input type="text" id="coord-z" value="0">
+          <button type="button" class="cw-btn step-btn" id="z-next">&gt;</button>
+        </div>
+        <div class="minimap-wrap">
+          <canvas id="minimap" width="160" height="160"></canvas>
+          <div id="minimap-marker"></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h3 class="px-s">CHUNK INFO</h3>
+        <div class="info-row"><span class="info-label">WORLD ORIGIN</span><span class="info-val" id="info-origin">-</span></div>
+        <div class="info-row"><span class="info-label">LAND / SEA</span><span class="info-val blue" id="info-landsea">-</span></div>
+        <div class="info-row"><span class="info-label">HEIGHT RANGE</span><span class="info-val purple" id="info-height">-</span></div>
+        <div class="info-row"><span class="info-label">DOMINANT BIOME</span><span class="info-val green" id="info-biome">-</span></div>
+        <div class="info-row"><span class="info-label">VOXEL CELLS</span><span class="info-val" id="info-cells">-</span></div>
+        <div class="info-row"><span class="info-label">TRIANGLES</span><span class="info-val" id="info-tris">-</span></div>
+        <div class="info-row"><span class="info-label">STRUCTURES HERE</span><span class="info-val blue" id="info-structs">-</span></div>
+      </section>
+
+      <section class="section">
+        <h3 class="px-s">STRUCTURES IN VIEW</h3>
+        <div class="struct-list" id="struct-detail-list"></div>
+        <div class="trait-notes" id="struct-notes"></div>
+      </section>
+    </aside>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/tgen.js"></script>
+  <script src="js/structures.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
