@@ -404,10 +404,14 @@ server-authoritative component is a separate, still-open question; see §6.)
   same fixture-slot reads), and `0x1801d1e70` (1,681 B) initializes each structure-instance
   record (`memset` of a 0x640c0-byte record, default id `0xffffffff`).
 - **What is NOT modeled in this viewer, honestly**: nobody has decompiled `0x1800ad9d0`'s 134
-  cases one-by-one yet. We do not know, from verified 0.2.5 evidence, what a Village's houses
-  actually look like, how a Castle's walls/towers are laid out, or what a Dungeon's internal
-  room graph is. Until that dispatch is decompiled case-by-case, **this viewer cannot draw
-  real building geometry** — see §5 for exactly what it draws instead.
+  cases one-by-one yet. **A real attempt was made** (2026-11-30): running it through our own
+  Ghidra headless decompiler (no 330 s provider cap, full control of the timeout) still did not
+  produce output within nearly 5 minutes for this one function — consistent with it being
+  "the single largest function in the entire binary". This is recorded as a genuine attempt and
+  a genuine current limit, not an assumption. We do not know, from verified 0.2.5 evidence, what
+  a Village's houses actually look like, how a Castle's walls/towers are laid out, or what a
+  Dungeon's internal room graph is. See §4a for what this viewer draws instead, and exactly how
+  that is labelled.
 - **Fixture-slot provenance is still open**: both mesh builders read object-record ids from
   app-state fixture slots (`app+0x134, +0x138, +0x13c, +0x140, +0x3f4, +0x718`, default
   fallback `app+0xc0`), but the function that *writes* those slots has not been identified
@@ -481,32 +485,44 @@ seedless stock world, see `docs/SEEDING.md`).
 
 For a world-space rectangle (the current chunk, or the minimap's wider window),
 `Structures.sitesInRect()` returns every recorded site whose real bounding box overlaps it.
-Each is drawn as:
-- a flat-topped slab **sized to its real recorded footprint** (`maxX-minX` × `maxZ-minZ`
-  voxels), coloured by a viewer-only "family" grouping (settlement/military/dungeon/
-  ancient/nature — a UI convenience, not a native field) and positioned at its real centre,
-  snapped to this viewer's own terrain height at that point;
-- a sprite label showing its **real, engine-generated name** (e.g. "Irawen Village",
-  "Fortress Of Stonewatch", "Fortress Ruins Of Ironward").
+Each real site is drawn as:
+- a **representative multi-block voxel reconstruction** (`web/js/structure-builder.js`) — real
+  walls, roofs, towers, battlements, fences, standing-stone rings, boulder clusters, gravestone
+  fields, water pits, etc. depending on the site's family — coloured **only** with materials
+  this project has confirmed or cited in `docs/MATERIALS.md` (bark, stone/dirt, water, foliage),
+  deterministically shaped from the site's own real `nameSeed` (same site always looks the
+  same);
+- small billboard labels naming the real small-fixture props (`docs/STRUCTURES.md` §1c) that
+  would plausibly furnish that spot ("Wooden door", "Market stand", "Gravestone", "Altar",
+  "Castle window", ...) — these are honest **text labels naming a real prop from the confirmed
+  113-entry fixture catalog**, not rendered 3D meshes of those props (no mesh data for them
+  exists in this project);
+- a larger sprite label showing the site's **real, engine-generated name** (e.g. "Irawen
+  Village", "Fortress Of Stonewatch", "Fortress Ruins Of Ironward").
 
-This is a **footprint marker, not a reconstructed building** — see §3 for why voxel-accurate
-geometry isn't available yet. Outside the surveyed ~11,000-voxel window, the viewer correctly
-shows **zero** structures: this is not a bug or a sparse generator running dry, it is an honest
-reflection of "we have not captured real data there yet" (the real game certainly has more
-structures beyond this window). The in-app copy says exactly this when a chunk has no
-recorded site.
+**This is explicitly a reconstruction, not the decompiled real geometry** (which does not
+exist yet — §3). Every shape primitive, every colour, and every fixture label is cited in
+`web/js/structure-builder.js`'s own header comment so the distinction between "confirmed fact"
+(materials, fixture names, footprint size, position, generated name) and "constructed to look
+like a real structure instead of a flat marker" (the specific wall layout, door position, which
+fixture goes where) stays legible in the code itself, not just in this document. Outside the
+surveyed ~11,000-voxel window, the viewer correctly shows **zero** structures: this is not a
+bug or a sparse generator running dry, it is an honest reflection of "we have not captured
+real data there yet" (the real game certainly has more structures beyond this window). The
+in-app copy says exactly this when a chunk has no recorded site.
 
 ### 4a. The dedicated per-kind gallery (`web/structures.html`)
 
 A second, standalone viewer shows every one of the 35 named POI kinds **in isolation**, one
 at a time — the structure equivalent of `cwo-cgen`'s per-creature viewer. For each kind it
-shows: a footprint-sized marker (sized from a real recorded example where the 267-site survey
-has one, otherwise an honestly-labelled generic placeholder size), the full English/German
-name list, the real naming grammar with a "roll a name" button (rolls a real grammar word —
-explicitly *not* claimed to be the exact full-name sentence template, which has not been
-independently decompiled), sprite/artwork, placement-support status, and every real recorded
-example name + footprint from the survey. Filterable by the same settlement/military/dungeon/
-ancient/nature family grouping as the main viewer's minimap.
+shows: the same representative multi-block reconstruction as the main viewer (sized from a
+real recorded example where the 267-site survey has one, otherwise an honestly-labelled
+generic placeholder size), the full English/German name list, the real naming grammar with a
+"roll a name" button (rolls a real grammar word — explicitly *not* claimed to be the exact
+full-name sentence template, which has not been independently decompiled), sprite/artwork,
+placement-support status, and every real recorded example name + footprint from the survey.
+Filterable by the same settlement/military/dungeon/ancient/nature family grouping as the main
+viewer's minimap.
 
 ---
 
@@ -531,9 +547,12 @@ ancient/nature family grouping as the main viewer's minimap.
 
 ## 6. What remains unknown (honest, not glossed over)
 
-1. **The 134-case structure dispatch (`0x1800ad9d0`) has not been decompiled case-by-case.**
-   This is the single biggest gap: until it is, no 0.2.5-verified building/room geometry can
-   be drawn, only footprint markers (§4).
+1. **The 134-case structure dispatch (`0x1800ad9d0`) has not been decompiled case-by-case** —
+   a real attempt was made this session (own Ghidra headless, no provider timeout cap) and did
+   not complete in nearly 5 minutes for this one function. This remains the single biggest gap:
+   until it's decompiled, no 0.2.5-verified building/room geometry can be drawn — the main and
+   gallery viewers instead draw an honestly-labelled representative reconstruction (§4,
+   `web/js/structure-builder.js`), not real decompiled layouts.
 2. **The fixture-slot writer is unidentified** (candidate `FUN_1800a9d70`) — needs either a
    zone-stream deserializer trace or a live read while standing at a known site.
 3. **Whether a site's *contents* (actors, loot, interior layout) are generated client-side or

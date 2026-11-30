@@ -230,19 +230,51 @@
     return { mesh, triangles: indices.length / 3, cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
   }
 
-  function markerSprite(color, label) {
+  function markerSprite(color, label, small) {
     const canvas = document.createElement("canvas");
-    canvas.width = 208; canvas.height = 48;
+    const w = small ? 150 : 208, h = small ? 36 : 48;
+    canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#05060a"; ctx.fillRect(0, 0, 208, 48);
-    ctx.fillStyle = color; ctx.fillRect(2, 2, 204, 44);
-    ctx.fillStyle = "#000"; ctx.font = "bold 15px monospace"; ctx.textAlign = "center";
-    ctx.fillText(label.toUpperCase().slice(0, 22), 104, 30);
+    ctx.fillStyle = "#05060a"; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = color; ctx.fillRect(2, 2, w - 4, h - 4);
+    ctx.fillStyle = "#000"; ctx.font = `bold ${small ? 11 : 15}px monospace`; ctx.textAlign = "center";
+    ctx.fillText(label.toUpperCase().slice(0, small ? 18 : 22), w / 2, h / 2 + (small ? 4 : 6));
     const tex = new THREE.CanvasTexture(canvas);
     const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false });
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(7.5, 1.9, 1);
+    sprite.scale.set(small ? 3.2 : 7.5, small ? 0.9 : 1.9, 1);
     return sprite;
+  }
+
+  // Builds a culled-face voxel mesh from structure-builder.js's flat [x,y,z,r,g,b] rows (r/g/b
+  // already 0..1). `s` is the scene-units-per-block-unit scale.
+  function addStructureVoxels(group, voxels, s) {
+    const occ = new Set();
+    for (const [x, y, z] of voxels) occ.add(x + "|" + y + "|" + z);
+    const has = (x, y, z) => occ.has(x + "|" + y + "|" + z);
+    const FACES = [
+      [1, 0, 0, [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]]], [-1, 0, 0, [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]],
+      [0, 1, 0, [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]]], [0, -1, 0, [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]],
+      [0, 0, 1, [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]], [0, 0, -1, [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]]],
+    ];
+    const positions = [], normals = [], colors = [], indices = [];
+    let vcount = 0;
+    for (const [x, y, z, r, g, bch] of voxels) {
+      for (const [dx, dy, dz, verts] of FACES) {
+        if (has(x + dx, y + dy, z + dz)) continue;
+        for (const v of verts) positions.push((x + v[0]) * s, (y + v[1]) * s, (z + v[2]) * s);
+        for (let k = 0; k < 4; k++) { normals.push(dx, dy, dz); colors.push(r, g, bch); }
+        indices.push(vcount, vcount + 1, vcount + 2, vcount, vcount + 2, vcount + 3); vcount += 4;
+      }
+    }
+    if (!positions.length) return;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geom.setIndex(indices);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshLambertMaterial({ vertexColors: true, wireframe: wireframeMode }));
+    group.add(mesh);
   }
 
   function loadChunk(cx, cz) {
@@ -261,6 +293,8 @@
     const sites = S.sitesInRect(ox, oz, ox + CS, oz + CS);
     const structNodes = [];
 
+    const STRUCT_SCALE = VOXEL_SCALE * 8; // structure-builder.js's "block unit" ~= 8 world voxels
+
     if (showStructures) {
       for (const p of sites) {
         const localX = (p.cx - ox) * VOXEL_SCALE, localZ = (p.cz - oz) * VOXEL_SCALE;
@@ -268,21 +302,26 @@
         const groundY = (T.quantY(groundHq) - built.baseY) * VOXEL_SCALE;
         const group = new THREE.Group();
         group.position.set(localX, groundY, localZ);
-        // Honest footprint marker: a flat-topped slab sized to the REAL recorded bounding box
-        // (p.w x p.d), not a reconstructed building -- no voxel-accurate house/tower/castle mesh
-        // exists for this yet (see structures.js header, "What this viewer shows, precisely").
-        const w = Math.max(0.5, p.w * VOXEL_SCALE), d = Math.max(0.5, p.d * VOXEL_SCALE);
+        // Representative multi-block reconstruction (walls/roof/towers/etc, real confirmed
+        // materials, real fixture-prop labels) -- NOT the decompiled real geometry, which
+        // doesn't exist yet. See js/structure-builder.js header and docs/STRUCTURES.md §3/§4a.
+        const family = S.familyOf(p.selector);
         const colorHex = S.familyColor(p.selector);
-        const box = new THREE.Mesh(
-          new THREE.BoxGeometry(w, 1.4, d),
-          new THREE.MeshLambertMaterial({ color: colorHex })
-        );
-        box.position.y = 0.7;
-        group.add(box);
+        const rec = window.StructureBuilder.build(p.selector, p.w, p.d, p.nameSeed, family);
+        addStructureVoxels(group, rec.voxels, STRUCT_SCALE);
+        let topY = 1;
+        for (const [, y] of rec.voxels) if (y > topY) topY = y;
+        for (const f of rec.fixtures) {
+          const fs = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), f.label, true);
+          fs.position.set(f.x * STRUCT_SCALE, (f.y + 1) * STRUCT_SCALE + 0.3, f.z * STRUCT_SCALE);
+          group.add(fs);
+        }
         const sprite = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), p.name);
-        sprite.position.y = Math.max(2.6, 1.4) + 1.6;
+        sprite.position.y = (topY + 2) * STRUCT_SCALE + 1.4;
         group.add(sprite);
         modelRoot.add(group);
+        p.builtHeight = topY * STRUCT_SCALE;
+        p.builtGroundY = groundY;
         structNodes.push({ group, info: p });
       }
     }
@@ -344,9 +383,9 @@
         <div class="row1"><span>${p.name}</span><span class="tag">${kindLabel}</span></div>
         <div class="row2"><span>${Math.round(p.w)}×${Math.round(p.d)} vox</span><span>seed ${(p.nameSeed >>> 0).toString(16)}</span></div>`;
       row.addEventListener("click", () => {
-        const footprint = Math.max(p.w, p.d) * VOXEL_SCALE;
-        orbit.desiredTarget.set((p.cx - chunkX * window.TGen.CS) * VOXEL_SCALE, footprint * 0.15 + 1, (p.cz - chunkZ * window.TGen.CS) * VOXEL_SCALE);
-        orbit.targetRadius = Math.max(10, footprint * 1.3);
+        const h = p.builtHeight || 2, gy = p.builtGroundY || 0;
+        orbit.desiredTarget.set((p.cx - chunkX * window.TGen.CS) * VOXEL_SCALE, gy + h * 0.5, (p.cz - chunkZ * window.TGen.CS) * VOXEL_SCALE);
+        orbit.targetRadius = Math.max(12, h * 2.2);
       });
       el.appendChild(row);
     }

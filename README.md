@@ -24,9 +24,13 @@ pipeline, with the real place-cell structure lattice overlaid on top.
   through `ctypes` and decoding their real output (RVAs `0x22F120`/`0x2E69E0`), cross-checked
   to agree between the AVX2 and baseline builds. The full **37-selector native POI catalog**
   (village, castle, crypt, dungeon, mage tower, gnoll settlement, and more — with their real
-  procedural naming grammars) is documented in full. Real name, real footprint, real position;
-  outside the ~11,000-voxel surveyed window the viewer honestly shows nothing rather than
-  fabricate a structure.
+  procedural naming grammars) is documented in full. Real name, real footprint, real position —
+  rendered as an actual multi-block voxel reconstruction (walls, roofs, towers, battlements,
+  fences, standing-stone rings, gravestone fields) built only from confirmed/cited materials,
+  with billboard labels naming the real small-fixture props that would furnish the spot
+  (`web/js/structure-builder.js`) — honestly labelled a reconstruction, not the still-undecoded
+  real building geometry (`docs/STRUCTURES.md` §3/§4). Outside the ~11,000-voxel surveyed
+  window the viewer honestly shows nothing rather than fabricate a structure.
 - **Materials**: every voxel MATERIAL byte (0-31) documented in `docs/MATERIALS.md`, with
   exact colours independently re-verified this session via raw byte-pattern scans against
   our own canonical binary (bark, water-fill, grass-tuft all confirmed) and every
@@ -68,6 +72,7 @@ web/              the live viewer (Three.js, Cube World pixel GUI — same toolk
   materials.html   per-material gallery (docs/MATERIALS.md §5)
   js/tgen.js       noise + height + biome + colour pipeline (docs/TERRAIN_PIPELINE.md)
   js/structures.js real 0.2.5 POI catalog + 267-site survey data (docs/STRUCTURES.md)
+  js/structure-builder.js  representative multi-block structure reconstruction (docs/STRUCTURES.md §4)
   js/structures-app.js  the structures.html gallery app
   js/materials-data.js  the 32-material catalog (docs/MATERIALS.md)
   js/materials-app.js   the materials.html gallery app

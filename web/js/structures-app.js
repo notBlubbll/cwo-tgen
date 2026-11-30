@@ -11,7 +11,7 @@
   let modelRoot = null;
   let wireframeMode = false, autoRotate = false, showGrid = true, lightingMode = "studio";
   let activeIndex = 0, filterFamily = "all", filterText = "";
-  const orbit = { theta: 0.65, phi: 1.05, radius: 14, targetRadius: 14, targetTheta: 0.65, targetPhi: 1.05 };
+  const orbit = { theta: 0.65, phi: 1.05, radius: 14, targetRadius: 14, targetTheta: 0.65, targetPhi: 1.05, y: 1, targetY: 1 };
 
   const S = window.Structures;
   // Only kinds with a real English name are browsable (selectors 0 "none" and 3 "unnamed
@@ -82,9 +82,10 @@
     orbit.theta += (orbit.targetTheta - orbit.theta) * 0.14;
     orbit.phi += (orbit.targetPhi - orbit.phi) * 0.14;
     orbit.radius += (orbit.targetRadius - orbit.radius) * 0.14;
+    orbit.y += (orbit.targetY - orbit.y) * 0.14;
     const sinPhi = Math.sin(orbit.phi);
-    camera.position.set(orbit.radius * sinPhi * Math.sin(orbit.theta), orbit.radius * Math.cos(orbit.phi), orbit.radius * sinPhi * Math.cos(orbit.theta));
-    camera.lookAt(0, 1, 0);
+    camera.position.set(orbit.radius * sinPhi * Math.sin(orbit.theta), orbit.y + orbit.radius * Math.cos(orbit.phi), orbit.radius * sinPhi * Math.cos(orbit.theta));
+    camera.lookAt(0, orbit.y, 0);
     renderer.render(scene, camera);
   }
 
@@ -137,21 +138,54 @@
     modelRoot = null;
   }
 
-  function markerSprite(color, label) {
+  function markerSprite(color, label, small) {
     const canvas = document.createElement("canvas");
-    canvas.width = 220; canvas.height = 48;
+    const w = small ? 150 : 220, h = small ? 36 : 48;
+    canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#05060a"; ctx.fillRect(0, 0, 220, 48);
-    ctx.fillStyle = color; ctx.fillRect(2, 2, 216, 44);
-    ctx.fillStyle = "#000"; ctx.font = "bold 15px monospace"; ctx.textAlign = "center";
-    ctx.fillText(label.toUpperCase().slice(0, 24), 110, 30);
+    ctx.fillStyle = "#05060a"; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = color; ctx.fillRect(2, 2, w - 4, h - 4);
+    ctx.fillStyle = "#000"; ctx.font = `bold ${small ? 11 : 15}px monospace`; ctx.textAlign = "center";
+    ctx.fillText(label.toUpperCase().slice(0, small ? 18 : 24), w / 2, h / 2 + (small ? 4 : 6));
     const tex = new THREE.CanvasTexture(canvas);
     const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false });
     const sprite = new THREE.Sprite(mat);
+    if (small) sprite.scale.set(3.2, 0.9, 1);
     return sprite;
   }
 
-  const VSCALE = 0.08; // world voxels -> scene units, matches the main terrain viewer
+  // Builds a culled-face voxel mesh from structure-builder.js's flat [x,y,z,r,g,b] rows.
+  function addStructureVoxels(group, voxels, s, wireframe) {
+    const occ = new Set();
+    for (const [x, y, z] of voxels) occ.add(x + "|" + y + "|" + z);
+    const has = (x, y, z) => occ.has(x + "|" + y + "|" + z);
+    const FACES = [
+      [1, 0, 0, [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]]], [-1, 0, 0, [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]],
+      [0, 1, 0, [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]]], [0, -1, 0, [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]],
+      [0, 0, 1, [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]], [0, 0, -1, [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]]],
+    ];
+    const positions = [], normals = [], colors = [], indices = [];
+    let vcount = 0;
+    for (const [x, y, z, r, g, b] of voxels) {
+      for (const [dx, dy, dz, verts] of FACES) {
+        if (has(x + dx, y + dy, z + dz)) continue;
+        for (const v of verts) positions.push((x + v[0]) * s, (y + v[1]) * s, (z + v[2]) * s);
+        for (let k = 0; k < 4; k++) { normals.push(dx, dy, dz); colors.push(r, g, b); }
+        indices.push(vcount, vcount + 1, vcount + 2, vcount, vcount + 2, vcount + 3); vcount += 4;
+      }
+    }
+    if (!positions.length) return 0;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geom.setIndex(indices);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshLambertMaterial({ vertexColors: true, wireframe }));
+    group.add(mesh);
+    return indices.length;
+  }
+
+  const VSCALE = 0.08 * 8; // structure-builder.js's "block unit" ~= 8 world voxels
 
   function loadKind(idx) {
     activeIndex = Math.max(0, Math.min(view.length - 1, idx));
@@ -162,29 +196,36 @@
 
     const sites = sitesFor(selector);
     const colorHex = S.familyColor(selector);
-    let w, d, name, footprintLabel;
+    let w, d, name, footprintLabel, seed;
     if (sites.length) {
       const row = sites[0];
-      w = row[3] - row[1]; d = row[4] - row[2]; name = row[6];
+      w = row[3] - row[1]; d = row[4] - row[2]; name = row[6]; seed = row[5];
       footprintLabel = `${Math.round(w)}×${Math.round(d)} vox (real: "${name}")`;
     } else {
-      w = d = 64; name = english[0];
+      w = d = 64; name = english[0]; seed = selector * 2654435761;
       footprintLabel = "no real site recorded — generic placeholder size";
     }
-    const sw = Math.max(0.6, w * VSCALE), sd = Math.max(0.6, d * VSCALE);
-    const box = new THREE.Mesh(new THREE.BoxGeometry(sw, 1.6, sd), new THREE.MeshLambertMaterial({ color: colorHex }));
-    box.position.y = 0.8;
-    modelRoot.add(box);
-    const wire = new THREE.LineSegments(new THREE.EdgesGeometry(box.geometry), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25 }));
-    wire.position.y = 0.8;
-    modelRoot.add(wire);
+    // Representative multi-block reconstruction (real confirmed materials + real fixture-prop
+    // labels), NOT decompiled real geometry -- see js/structure-builder.js header and
+    // docs/STRUCTURES.md §3/§4a for exactly what is and isn't confirmed.
+    const family = S.familyOf(selector);
+    const rec = window.StructureBuilder.build(selector, w, d, seed, family);
+    addStructureVoxels(modelRoot, rec.voxels, VSCALE, wireframeMode);
+    let topY = 1, spanXZ = 6;
+    for (const [x, y, z] of rec.voxels) { if (y > topY) topY = y; spanXZ = Math.max(spanXZ, Math.abs(x) * 2, Math.abs(z) * 2); }
+    for (const f of rec.fixtures) {
+      const fs = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), f.label, true);
+      fs.position.set(f.x * VSCALE, (f.y + 1) * VSCALE + 0.25, f.z * VSCALE);
+      modelRoot.add(fs);
+    }
     const label = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), english[0]);
-    label.position.y = 1.6 + Math.max(sw, sd) * 0.18 + 1.4;
-    label.scale.set(Math.max(6, Math.max(sw, sd) * 0.6), 1.9, 1);
+    label.position.y = (topY + 2) * VSCALE + 1.2;
     modelRoot.add(label);
     scene.add(modelRoot);
     gridHelper.visible = showGrid;
-    orbit.targetRadius = Math.max(8, Math.max(sw, sd) * 1.8);
+    const heightScene = topY * VSCALE;
+    orbit.targetY = heightScene * 0.5;
+    orbit.targetRadius = Math.max(8, Math.max(spanXZ * VSCALE, heightScene) * 1.7);
 
     document.getElementById("hud-title").textContent = english[0];
     document.getElementById("hud-sub").textContent = `SELECTOR ${selector} · ${sites.length} REAL SITE${sites.length === 1 ? "" : "S"} RECORDED`;
