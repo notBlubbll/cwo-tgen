@@ -1089,46 +1089,59 @@
     const trimC = [140, 115, 85];    // trim (wood) — real style palettes pending
     const roofC = [110, 82, 56];
 
-    if (type === BT.HOUSE_ROOM || type === BT.HOUSE_ENTRANCE || type === BT.HOUSE_UPPER_ROOM ||
-        type === BT.HOUSE_PAVILION || type === BT.HOUSE_COURTYARD) {
-      // foundation: underpinnedBox to the street level (verbatim foundation case,
-      // simplified: bottom = level - 4 so the house sinks into slopes)
+    if (type >= BT.HOUSE_ROOM && type <= BT.HOUSE_COURTYARD && type !== BT.PUMPKIN_FIELD) {
+      // REAL BUILDING PIECES (decoded from Omega 0.2.1 wall-pieces, verbatim RGBA):
+      // the pieces are the actual 16x16 shell geometry with the baked stone-gray
+      // walls, brick-pattern stripes, and white window/door markers. Directions
+      // 1/2/4/8 = the four quarter turns (south/east/north/west), +16 = mirrored,
+      // 5/6/9/10 = 13x13 corner pieces. The foundation is baked into the piece.
+      const pieces = (typeof globalThis !== 'undefined' && globalThis.__wallPieces) || null;
+      if (pieces) {
+        // map zoneBuildingType to piece kind: 22=ROOM, 23=UPPER, 24=ENTRANCE,
+        // 25=PAVILION, 26=COURTYARD
+        const kind = type;
+        // direction: the cell's quarter turn from its hash
+        const dir = (P.fastRandom(cellX + 8983, cellY) & 3);
+        const dirVal = [1, 2, 4, 8][dir];
+        // find the matching piece: same kind, matching direction
+        let piece = null;
+        for (const pc of pieces) {
+          if (pc.kind === kind && (pc.direction === dirVal || pc.direction === dirVal + 16)) {
+            piece = pc;
+            break;
+          }
+        }
+        if (piece && piece.voxels) {
+          for (const v of piece.voxels) {
+            put(bx + v.x, by + v.y, level + v.z, v.c);
+          }
+          const result = vox.size ? { vox, level, type } : null;
+          CS_CACHE.set(key, result);
+          return result;
+        }
+      }
+      // fallback: hand-drawn house (only if pieces not loaded)
       const bottom = level - 4;
       box(bx, by, bottom, 16, 16, height - bottom + level - 1, wallC);
       box(bx - 1, by - 1, bottom, 18, 18, 2, wallC);
-      // storey walls: thickness 2, insets where neighbour built, 10-wide opening
       const floorZ = level;
-      const wallY0 = 1, wallY1 = 15, wallX0 = 1, wallX1 = 15;
       const opening = 10;
       const ox0 = (16 - opening) / 2, ox1 = (opening + 16) / 2;
       for (let x = 0; x < 16; x++) for (let y = 0; y < 16; y++) {
-        const isWall =
-          (x < 2 || x >= 14 || y < 2 || y >= 14);
+        const isWall = (x < 2 || x >= 14 || y < 2 || y >= 14);
         if (!isWall) continue;
-        // street opening on the south face (x within the 10-wide middle)
         if (y < 2 && x >= ox0 && x < ox1 && level - 1 > bottom) continue;
         for (let z = floorZ; z < floorZ + Math.min(height, 8); z++)
           put(bx + x, by + y, z, z % 4 === 3 ? trimC : wallC);
       }
-      // roof slab (domed styles: PlainFrame/PaintedTimber/OldHut) + posts
       if (style === HS.PLAIN_FRAME || style === HS.PAINTED_TIMBER || style === HS.TIMBER) {
         box(bx, by, floorZ + 8, 16, 16, 1, roofC);
-        box(bx, by, floorZ - 1, 1, 1, 8, roofC);                       // west post
-        box(bx + 15, by, floorZ - 1, 1, 1, 8, roofC);                  // east post
-        box(bx, by + 15, floorZ - 1, 1, 1, 8, roofC);                  // south post
-        box(bx + 15, by + 15, floorZ - 1, 1, 1, 8, roofC);             // north post
-        // roof slab per storey (verbatim: floor slab per storey in roof material)
+        box(bx, by, floorZ - 1, 1, 1, 8, roofC);
+        box(bx + 15, by, floorZ - 1, 1, 1, 8, roofC);
+        box(bx, by + 15, floorZ - 1, 1, 1, 8, roofC);
+        box(bx + 15, by + 15, floorZ - 1, 1, 1, 8, roofC);
         if (height > 8) box(bx, by, floorZ + height, 16, 16, 1, roofC);
       }
-      // battlements (hasBattlements: house kind gets none — skip; tower/pavilion add)
-      if (type === BT.HOUSE_PAVILION && hasBattlementsAt(BT.TOWER, realm)) {
-        box(bx - 1, by - 1, level + height - 1, 2, 18, 3, wallC);
-        for (let m = 0; m < 18; m += 4) {
-          box(bx - 1, by - 1 + m, level + height + 2, 2, 2, 2, wallC);
-          box(bx + 15, by - 1 + m, level + height + 2, 2, 2, 2, wallC);
-        }
-      }
-      // door opening carve (entrance cells: 2x3 at the south wall)
       if (type === BT.HOUSE_ENTRANCE) box(bx + 7, by, level, 2, 2, 3, [0, 0, 0]);
     } else if (type >= BT.PUMPKIN_FIELD && type <= BT.KALE_FIELD) {
       // Field (verbatim ground shape): a 14x14 tilled patch with crop rows
