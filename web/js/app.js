@@ -534,6 +534,35 @@
     }
     let bestI = 0; for (let i = 1; i < 6; i++) if (bandCounts[i] > bandCounts[bestI]) bestI = i;
     document.getElementById("info-biome").textContent = T.BIOME_NAMES[bestI];
+
+    // GENERATORS panel: the real knob values at the zone centre (cgen-style inspector)
+    const WD = window.World2019;
+    const genEl = (id) => document.getElementById(id);
+    if (WD && genEl("gen-area")) {
+      const cxw = chunkX * BPZ + BPZ / 2, czw = chunkZ * BPZ + BPZ / 2;
+      WD.height(cxw, czw, 0); // ensure the envelope is cached
+      const sf = WD.surfaceInfo(cxw, czw);
+      if (sf) {
+        const cellX = Math.floor(cxw / 1024), cellY = Math.floor(czw / 1024);
+        const large = window.Places2019.isLargePlace(cellX, cellY);
+        const type = window.Places2019.locationType(cellX, cellY, large);
+        const PLACE_NAME = { 0: "—", 1: "House", 2: "Farm", 4: "Crypt", 5: "Village", 7: "Tower",
+          8: "Castle", 9: "Graveyard", 10: "Mountain", 12: "Cave", 13: "Lake", 14: "Lava Lake",
+          15: "Ancient Ruins", 17: "Mana Pump", 20: "Tree", 21: "Rock", 22: "Old Hut", 24: "Arena",
+          25: "Forest", 26: "Dark Forest", 40: "Camp", 41: "Sanctuary", 42: "Altar", 43: "Menhir" };
+        genEl("gen-area").textContent = "kind " + (sf.areaType ?? sf.areaKind ?? "-") + (large ? " (large 2x2)" : "");
+        genEl("gen-place").textContent = PLACE_NAME[sf.areaType] || ("PLACE " + sf.areaType);
+        const reg = WD.findNearestRegion(cxw, czw);
+        const bio = WD.landBiome(reg.x, reg.y);
+        genEl("gen-biome").textContent = WD.BIOME_NAME[bio + 1] || bio;
+        genEl("gen-climate").textContent = (sf.temp ?? 0).toFixed(2) + " / " + (sf.hum ?? 0).toFixed(2);
+        genEl("gen-carve").textContent = (sf.cliffs ?? 0).toFixed(2) + " / " + (sf.cave ?? 0).toFixed(2);
+        genEl("gen-road").textContent = (sf.street ?? 0).toFixed(3);
+        genEl("gen-water").textContent = (sf.river ?? 0).toFixed(2) + " / " + (sf.lavaRiver ?? 0).toFixed(2) + " / " + (sf.poisonRiver ?? 0).toFixed(2);
+        genEl("gen-treebelt").textContent = sf.treeBelt || ((sf.temp ?? 1) < 0.3 ? "spruce (cold)" :
+          (sf.temp ?? 0) > 0.65 ? "broadleaf (hot)" : "broadleaf (temperate)");
+      }
+    }
   }
 
   function renderStructList(sites) {
