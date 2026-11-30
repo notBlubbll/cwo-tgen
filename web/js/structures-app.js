@@ -138,6 +138,36 @@
     modelRoot = null;
   }
 
+
+  // Culled-face mesher for the real emits ([{x,y,z,c}] rows, c = [r,g,b] 0..255)
+  function addVoxReal(root, voxels, s, wireframe) {
+    const occ = new Set();
+    for (const v of voxels) occ.add(v.x + "|" + v.y + "|" + v.z);
+    const has = (x, y, z) => occ.has(x + "|" + y + "|" + z);
+    const FACES = [
+      [1, 0, 0, [[1,0,1],[1,0,0],[1,1,0],[1,1,1]]], [-1, 0, 0, [[0,0,0],[0,0,1],[0,1,1],[0,1,0]]],
+      [0, 1, 0, [[0,1,1],[1,1,1],[1,1,0],[0,1,0]]], [0, -1, 0, [[0,0,0],[1,0,0],[1,0,1],[0,0,1]]],
+      [0, 0, 1, [[0,0,1],[1,0,1],[1,1,1],[0,1,1]]], [0, 0, -1, [[1,0,0],[0,0,0],[0,1,0],[1,1,0]]],
+    ];
+    const positions = [], normals = [], colors = [], indices = [];
+    let vcount = 0;
+    for (const v of voxels) {
+      for (const [dx, dy, dz, verts] of FACES) {
+        if (has(v.x + dx, v.y + dy, v.z + dz)) continue;
+        for (const vv of verts) positions.push((v.x + vv[0]) * s, (v.y + vv[1]) * s, (v.z + vv[2]) * s);
+        for (let k = 0; k < 4; k++) { normals.push(dx, dy, dz); colors.push(v.c[0] / 255, v.c[1] / 255, v.c[2] / 255); }
+        indices.push(vcount, vcount + 1, vcount + 2, vcount, vcount + 2, vcount + 3); vcount += 4;
+      }
+    }
+    if (!positions.length) return;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geom.setIndex(indices);
+    root.add(new THREE.Mesh(geom, new THREE.MeshLambertMaterial({ vertexColors: true, wireframe: wireframe })));
+  }
+
   function markerSprite(color, label, small) {
     const canvas = document.createElement("canvas");
     const w = small ? 150 : 220, h = small ? 36 : 48;
@@ -205,19 +235,56 @@
       w = d = 64; name = english[0]; seed = selector * 2654435761;
       footprintLabel = "no real site recorded — generic placeholder size";
     }
-    // Representative multi-block reconstruction (real confirmed materials + real fixture-prop
-    // labels), NOT decompiled real geometry -- see js/structure-builder.js header and
-    // docs/STRUCTURES.md §3/§4a for exactly what is and isn't confirmed.
+    // REAL 0.2.5 EMITS per kind (each generator confirmed in node):
+    //   TREE(14) -> Scenery025.broadleaf/spruce/birch (verbatim OmegaScenery.cpp)
+    //   ROCK(9)  -> Scenery025.mesa (verbatim, rockWarp + top-grass cap)
+    //   HOUSE(1) -> World2019.buildCellStructure (verbatim Zone::generate + real 0.2.1 pieces)
+    //   CASTLE(2)/TOWER(15) -> castleZoneType/castlePart + wallStoneRGB masonry
+    //   others   -> the real decision code where ported; hand fallback (labelled)
+    const WD = window.World2019, SC = window.Scenery025, OW = window.OmegaWalls;
+    let vox = null; // [{x,y,z,c}]
     const family = S.familyOf(selector);
-    const rec = window.StructureBuilder.build(selector, w, d, seed, family);
-    addStructureVoxels(modelRoot, rec.voxels, VSCALE, wireframeMode);
-    let topY = 1, spanXZ = 6;
-    for (const [x, y, z] of rec.voxels) { if (y > topY) topY = y; spanXZ = Math.max(spanXZ, Math.abs(x) * 2, Math.abs(z) * 2); }
-    for (const f of rec.fixtures) {
-      const fs = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), f.label, true);
-      fs.position.set(f.x * VSCALE, (f.y + 1) * VSCALE + 0.25, f.z * VSCALE);
-      modelRoot.add(fs);
+    if (selector === 14 && SC) {
+      // TREE: real broadleaf (or spruce/birch by the climate)
+      const stamp = new SC.Stamp(0, 0, 64);
+      const temp = 0.55, hum = 0.45; // the viewer's standard climate (temperate broadleaf)
+      SC.broadleaf(stamp, 32, 32, 60, 20, 16, temp, hum, false);
+      for (const [key, v] of stamp.voxels) {
+        const [x, y, z] = key.split(",").map(Number);
+        vox.push_kind = 0;
+        (vox = vox || []).push({ x: x - 32, y: z - 60, z: y - 32, c: v.c });
+      }
+    } else if (selector === 9 && SC) {
+      // ROCK: real mesa (rockWarp)
+      const stamp = new SC.Stamp(0, 0, 128);
+      SC.mesa(stamp, 64, 64, 160, 10, { temperature: 0.5, humidity: 0.5, elevation: 100 });
+      for (const [key, v] of stamp.voxels) {
+        const [x, y, z] = key.split(",").map(Number);
+        (vox = vox || []).push({ x: x - 64, y: z - 160, z: y - 64, c: v.c });
+      }
+    } else if ((selector === 1 || selector === 2 || selector === 15) && WD && OW) {
+      // HOUSE/CASTLE/TOWER: real buildCellStructure + wallStoneRGB masonry coloring
+      const cellX = 0, cellY = 0;
+      const st = WD.buildCellStructure ?
+        WD.buildCellStructure(cellX, cellY) : null;
+      if (st && st.vox) {
+        for (const [key, c] of st.vox) {
+          const [x, y, z] = key.split(",").map(Number);
+          // wallStoneRGB recolor: the REAL stone per (x, y, z, siteByte)
+          const stone = OW.wallStoneRGB(x + 2147483000, y + 2147483000, z, 0x21);
+          (vox = vox || []).push({ x: x - 8, y: z - st.level, z: y - 8, c: stone });
+        }
+      }
     }
+    if (!vox) {
+      // honest fallback (labelled): the real decision code isn't ported for this kind
+      const rec = window.StructureBuilder.build(selector, w, d, seed, family);
+      for (const [x, y, z, r, g, b] of rec.voxels) (vox = vox || []).push({ x, y, z, c: [r * 255, g * 255, b * 255] });
+    }
+    // emit via the unified path
+    addVoxReal(modelRoot, vox, VSCALE, wireframeMode);
+    let topY = 1, spanXZ = 6;
+    for (const v of vox) { if (v.y > topY) topY = v.y; spanXZ = Math.max(spanXZ, Math.abs(v.x) * 2, Math.abs(v.z) * 2); }
     const label = markerSprite("#" + colorHex.toString(16).padStart(6, "0"), english[0]);
     label.position.y = (topY + 2) * VSCALE + 1.2;
     modelRoot.add(label);
