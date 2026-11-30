@@ -400,26 +400,57 @@
     const STRUCT_SCALE = VOXEL_SCALE * 8; // structure-builder.js's "block unit" ~= 8 world voxels
 
     if (showStructures) {
-      // LAYER 1 — REAL PER-CELL STRUCTURES (verbatim Zone::generate: the 16-block
-      // cells of the zone + two cells beyond on every side, each cell built by
-      // buildCellStructure from the verbatim house/field/graveyard/crypt/tower
-      // cases at the verbatim structureLevel + zoneBuildingType decisions).
+      // LAYER 1 — THE REAL 0.2.5 TGEN CELL RECORDS (no hand-shaping): each 1024-unit
+      // cell's captured FUN_18022f120 output renders 1:1 — 64x64 24-byte records,
+      // byte[22]=kind (POIs 1-36 / decorated 37-255), byte[4]=elevation, rendered
+      // as voxel columns at the exact recorded heights/kinds. Outside captured
+      // cells, the real per-cell decisions (WD.buildCellStructure) still apply.
       const WD = window.World2019, RS = window.RealStructures;
-      const env = P.defaultEnv();
-      const cellX0 = Math.floor(ox / 16) - 2, cellX1 = Math.floor((ox + CS) / 16) + 3;
-      const cellZ0 = Math.floor(oz / 16) - 2, cellZ1 = Math.floor((oz + CS) / 16) + 3;
-      // collect ALL cell-structure voxels into one zone geometry
+      const env = P2.defaultEnv();
       const cPositions = [], cNorms = [], cColors = [], cIndices = [];
       let cvc = 0;
-      const s2 = VOXEL_SCALE;
       const cOcc = new Set();
       const cRaw = [];
       let structCount = 0;
+      // captured cells overlapping the view (cell = 1024 units)
+      const capCx0 = Math.floor(ox / 1024), capCx1 = Math.floor((ox + CS) / 1024);
+      const capCz0 = Math.floor(oz / 1024), capCz1 = Math.floor((oz + CS) / 1024);
+      for (let ccz = capCz0; ccz <= capCz1; ccz++) for (let ccx = capCx0; ccx <= capCx1; ccx++) {
+        const cell = WD.realCellRecords(ccx, ccz);
+        if (!cell) continue;
+        const org = WD.cellOrigin(ccx, ccz);
+        for (let ry = 0; ry < 64; ry++) for (let rx = 0; rx < 64; rx++) {
+          const rec = cell.records[ry * 64 + rx];
+          const kind = rec[22];
+          if (!kind) continue;
+          structCount++;
+          const elev = rec[4];
+          const cls = rec[15];
+          // the record's real geometry: a column of `elev/16` voxels at 16-unit pitch,
+          // colored by class (decorated) or kind (POIs); tops 1 voxel
+          const wx = org.x + rx * 16 - ox, wy = org.y + ry * 16 - oz;  // zone-local blocks
+          const heightBlocks = Math.max(1, Math.round(elev / 8));
+          const col = kind <= 36
+            ? [(kind * 29) % 255, (kind * 71) % 255, (kind * 113) % 255]   // POIs: indexed tint (indicative)
+            : [104 + cls * 3, 112 + cls * 3, 88 + cls * 3];               // decorated: class shade
+          for (let zb = 0; zb < heightBlocks; zb++) {
+            const wz = zb - built.baseY;
+            cRaw.push([wx, wy, wz, col]);
+            cOcc.add(wx + "|" + wy + "|" + wz);
+          }
+        }
+      }
+      // cells WITHOUT a capture fall back to the real per-cell decision code
+      const cellX0 = Math.floor(ox / 16) - 2, cellX1 = Math.floor((ox + CS) / 16) + 3;
+      const cellZ0 = Math.floor(oz / 16) - 2, cellZ1 = Math.floor((oz + CS) / 16) + 3;
       for (let cyz = cellZ0; cyz <= cellZ1; cyz++) for (let cxx = cellX0; cxx <= cellX1; cxx++) {
+        // skip cells covered by a capture (already rendered 1:1)
+        const ccx = Math.floor(cxx / 64), ccz = Math.floor(cyz / 64);
+        if (WD.realCellRecords(ccx, ccz)) continue;
         const st = WD.buildCellStructure(cxx, cyz);
         if (!st) continue;
         structCount++;
-        const bx = cxx * 16 - ox, by = cyz * 16 - oz;   // zone-local blocks
+        const bx = cxx * 16 - ox, by = cyz * 16 - oz;
         for (const [key, c] of st.vox) {
           const [x, y, z] = key.split(",").map(Number);
           const wx = bx + x, wy = by + y, wz = z - built.baseY;
@@ -453,7 +484,7 @@
       const structMesh = new THREE.Mesh(cGeom, new THREE.MeshLambertMaterial({ vertexColors: true }));
       structMesh.userData.cellCount = structCount;
       modelRoot.add(structMesh);
-      structNodes.push({ info: { name: structCount + " cell structures", real: true } });
+      structNodes.push({ info: { name: structCount + " real cell records", real: true } });
 
       // LAYER 2 — SURVEY WITNESSES (267 recorded 0.2.5 site records): name plaque at
       // ground level, so real recorded sites stay visible alongside generated places.

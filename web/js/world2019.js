@@ -1081,6 +1081,33 @@
     return stamp;
   }
 
+
+  // buildCellStructure — now reads the REAL captured 0.2.5 cell buffers:
+  // realPoiCells (loaded from web/js/real-poi-cells.json, captured by
+  // tests/capture_real_cells.py calling FUN_18022f120 via ctypes). Each cell
+  // is the raw 0x180C0-buffer: 8-byte prefix, then 64x64 24-byte records with
+  // byte[22]=kind (POIs 1-36, decorated 37-255), byte[4]=elevation, byte[15]=cls.
+  const RP_CACHE = new Map();
+  function realCellRecords(cx, cy) {
+    const key = cx + "," + cy;
+    let v = RP_CACHE.get(key);
+    if (v !== undefined) return v;
+    const db = global.__realPoiCells;
+    if (!db) return null;
+    const cell = db[key];
+    if (!cell) return null;
+    v = { cls: cell.cls, records: cell.records.map(hex => {
+      const bytes = new Uint8Array(24);
+      for (let i = 0; i < 24; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+      return bytes;
+    }) };
+    RP_CACHE.set(key, v);
+    return v;
+  }
+  // cell origin in world units: cell (cx, cy) covers voxels [cx*1024, cx*1024+1024)
+  // with 64x64 records at 16-unit pitch (record (x, y) -> voxels cx*1024+x*16).
+  function cellOrigin(cx, cy) { return { x: cx * 1024, y: cy * 1024 }; }
+
   // buildCellStructure — the REAL Zone::generate house/storey case (verbatim shape):
   // foundation underpinnedBox, storey walls (thickness 2, insets where the neighbour
   // cell is built, 10-wide street openings + 2-block stairs into lower neighbours),
@@ -1234,6 +1261,7 @@
     sandAmount, caveDensity, hillRidge, isBeach, roadWeight,
     surfaceInfo,
     streetPoint, zoneBuildingType, buildCellStructure, sceneryEmit,
+    realCellRecords, cellOrigin,
     hasRoofAt, hasBattlementsAt, buildingHeightAt,
     structureLevelAt: structureLevel,
     houseStyleAt: houseStyle,
