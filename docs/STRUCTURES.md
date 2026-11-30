@@ -463,6 +463,41 @@ and exactly how that is labelled.
 
 ---
 
+### 3a-2. BREAKTHROUGH (later this session): the structure-bearing tile classes are NOW decompiled
+
+The full read of the terrain side closed the biggest gap. In `FUN_180114f70`
+(the base tile evaluator, `docs/TERRAIN_DECOMP.md` §3):
+
+- **class `0xd` (13) = the water/shore tile class** (assigned when the real
+  macro height `h < 525`, `DAT_180502300`; height clamped `min(h,400)`), and
+  **class `0xd` is exactly what `FUN_18022f120` routes into the POI placer
+  (`FUN_18022f2d0`)** — the real trigger coupling terrain classes to
+  structure placement. The `force` parameter bypasses the class check.
+- **class `0xe` (14) = the per-tile FEATURE MARKER**: every land tile draws
+  `mix(px*0x165667b1 + pz*0x27d4eb2f + 0x33acae61)`; if that is
+  `%(class==6 ? 4 : 10) == 0` the tile becomes class `0xe` with **h += 100**
+  (`DAT_1804fe704`). This is the real per-tile prop/tree/rock placement
+  system — ~10% of land tiles (1-in-4 on class-6 hills), 6.5% measured around
+  the surveyed village.
+- **class 10 (0xa) = the forest-conversion class** (land classes 3/0xb
+  refined by the `&7` warped-position selector).
+- **classes 15-18 (`0xf`-`0x12`) + 19 (`0x13`)** = the river/shallow/lake
+  variants (chosen by the `%5` split, heights 575/590, channel pairs
+  `{0.95,0.95}/{0.5,0.5}/{0.05,0.5}/{0.5,0.8}`).
+- **class 6 = raised hills** (`h += 40`, `DAT_1804fe55c`), at 12.5% via
+  `sel == 2`.
+- The 9-cell gate (`FUN_180116f90`) is a **rare-ticket + quiet-neighbours +
+  all-lowground** cluster rule — the real reason sites sit in spaced basins.
+
+Consequence for the old "wall geometry lives in the terrain generator"
+hypothesis: partially CONFIRMED — the per-tile markers (`0xe`) and the POI
+route (`0xd` → `FUN_18022f2d0`) are decompiled; the remaining unknown is now
+sharper: `FUN_18022f2d0`'s interior (28KB, placement arithmetic + kind-choice
+chain + record writes via `FUN_1801b3ae0`) and `FUN_180237280` (ordinary tile
+filler, likely consuming classes 0xe/6/10 into real prop/vegetation voxels).
+
+---
+
 ## 3b. Which POI kinds are new to Omega, with no 2019 `Infinite-Cubes` analog
 
 This project otherwise carries **zero** Tier-A (2019) material (see "Why no Tier-A content"

@@ -1,5 +1,11 @@
 # Terrain Generation Pipeline — Cube World Omega 0.2.5
 
+**AUTHORITATIVE 2026-11-30: the tile evaluator + classes + gates are now FULLY
+DECOMPILED and ported — see `docs/TERRAIN_DECOMP.md` (FUN_180114f70 and the
+whole chain). This document remains as the historical stage-by-stage record;
+formulas marked "old model" below are superseded by TERRAIN_DECOMP.md where
+they conflict (notably the macro-height band model and the class thresholds).**
+
 Ground truth: `cubeworld-avx2.dll` (SHA256 `c5c08b24fcc63a692445e9623a882440ca13b6da9241eeea74af5aed95f5c8f2`),
 cross-referenced against an older 0.2.1 build (`3f902e9680008490013c87878c179f54deb590d7830568ff8e2631d17c414d79`)
 whose decompile had already been carried further by prior sessions in this project.

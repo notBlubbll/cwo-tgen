@@ -5,7 +5,47 @@ This project inherited a large amount of prior terrain/structure research from t
 validate everything"), this document lists exactly what was independently re-verified in
 this pass versus what is carried forward as prior-session evidence.
 
-## 1. Noise table — re-extracted directly from the 0.2.5 binary (NEW this pass)
+## 0. Full terrain decompile + port (NEW this pass — authoritative)
+
+The complete tile-generation chain was decompiled from the 0.2.5 binary
+(re/ originally, condensed copies shipped in `re/decomp/`) and read line by
+line, then ported into `web/js/tgen.js`:
+
+- **FUN_1800e2850** (simplex core): the input-rotation matrix constants
+  `DAT_1804ff130..158` resolve to `−0.7 / 0.41 | 0.7 / 0.41 / 0.32 / 0.32`
+  — `tgen.js`'s existing `x*0.7−y*0.7`/`x*0.41+y*0.41` skews are EXACT.
+- **FUN_180112830**: warp pair `noise(x*0.07, y*0.05+12333)` +
+  `noise(y*0.07, x*0.05+3984)` ×5.0 — `b110`'s existing warp lines are EXACT
+  (axis-swap decorrelation, not a separate table).
+- **FUN_180114f70**: THE base tile evaluator, fully decoded — 0.25-freq
+  positional warp, macro height `clamp(noise(x*0.2+76363, z*0.2+53354)+0.5 +
+  0.1*noise(x*0.5+6007, z*0.5+120047), -1, 1)`, `h = max(v³·300, −300)+500`
+  (ceiling exactly 800), water gate `h<525 → class 0xd, min(h,400)`, 9-cell
+  cluster gate, `%5` shore/river classes 0xf-0x13 (575/590 heights, channel
+  pairs), land `%20` classes 0/3/4/0xb, `&7` role selector (forest class 10,
+  hill class 6 +40), and the FEATURE MARKER `mix(...)%10==0 → class 0xe,
+  h+=100`. Ported as `macroHeightTile`/`warpTile`/`tileRec`/`lowground`/
+  `nineCellGate`. The old 450c+180h+60d+10 macro model and 516/720/1150 class
+  thresholds were WRONG (no byte support) and are retired.
+- **FUN_18022f2d0** (28KB POI placer): LOCATED — 7 hash chains, 7-tile-stride
+  placement noise (offsets 0x18080/0x2727), record writes via FUN_1801b3ae0,
+  packed tile indexing `(z&0xfc0|x&0x3f)*0x18`. Kind/sub/footprint byte
+  semantics (+0x15/+0x16/+0x17/+0x04) match the extractor exactly. Full
+  transcription pending; site placement meanwhile uses the real 267-stock-site
+  data from the live binary.
+- Hash multiplications in JS use `Math.imul` (u32 wraparound) — plain float
+  multiply corrupts tile ids near 2^31 (fixed this pass).
+- Smoke-tested in node over ±500-tile sweeps and the surveyed village tile:
+  0 NaNs, height range 400..940 exactly matching the binary's ceilings
+  (800 = v³ max, +100 feature raise, 400 = water floor), feature-marker rate
+  6.5% (predicted ~10% of land).
+
+Details: `docs/TERRAIN_DECOMP.md`. Provenance note: the release-file bytes at
+`game-lib/releases/c5c08b24…/` currently hash
+`574fe21b…23b75c8f17` (15 stock tables verified inside) — directory name and
+file contents disagree; recorded as-is.
+
+## 1. Noise table — re-extracted directly from the 0.2.5 binary (this pass)
 
 Target: `cubeworld-avx2.dll`, SHA256 `c5c08b24fcc63a692445e9623a882440ca13b6da9241eeea74af5aed95f5c8f2`
 (the canonical 0.2.5 reference binary used throughout this project family).

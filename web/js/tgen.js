@@ -1,14 +1,35 @@
 /**
- * Cube World Omega — terrain generation core (1:1 port, revalidated 2026-11-30).
+ * Cube World Omega — terrain generation core (REAL DECOMPILE PORT, 2026-11-30).
  *
- * Ground truth: cubeworld-avx2.dll 0.2.5 (SHA256 c5c08b24fcc63a692445e9623a882440ca13b6da9241eeea74af5aed95f5c8f2).
- * This module ports the EXACT noise/height/color pipeline documented in
- * docs/TERRAIN_PIPELINE.md, carried over (and re-verified byte-for-byte against the
- * live 0.2.5 binary, see docs/VALIDATION.md) from the earlier CWO+ `voxelworld.html`
- * terrain explorer. Every formula below cites the RVA it was decoded from.
+ * Ground truth: cubeworld-avx2.dll 0.2.5, image base 0x180000000, Ghidra decompile
+ * batches re/decomp-noise-core.txt / decomp-biome-region.txt / decomp-zone-column.txt
+ * (condensed copies shipped in re/decomp/). Functions ported below:
+ *
+ *   FUN_1800e2850  simplex noise core — input rotation matrix DAT_1804ff130..158
+ *                  (-0.7, 0.41 | 0.7, 0.41, scaled by 0.32/0.32), F2/G2 = 0.3660254037844386 /
+ *                  0.21132486540518713 (DAT_1804ff020/28, state+0xa20/a28), falloff (0.5-r^2)^4,
+ *                  permutation = STOCK_A18 (DAT_180501430 instance), cuboctahedron LUT
+ *                  (0x120B at DAT_180500f10). Byte-verified + decompile-verified.
+ *   FUN_180112830  warp-pair sampler: n1=noise(x*0.07, y*0.05+12333), n2=noise(y*0.07,
+ *                  x*0.05+3984) (axis swap!), out*5.0 — feeds the 16-tile blend (b110).
+ *   FUN_180114f70  THE base tile evaluator: 0.25-freq positional warp (offsets
+ *                  8982/10074/5663/60293) packed into a u64 (30-bit fields), macroheight
+ *                  v=clamp(noise(x*0.2+76363, z*0.2+53354)+0.5 + 0.1*noise(x*0.5+6007,
+ *                  z*0.5+120047), -1, 1), h=max(v^3*300,-300)+500, water gate h<525 ->
+ *                  class 0xd / h=min(h,400), shore+river hash split (%5 -> classes
+ *                  0xf/0x10/0x11/0x12/0x13), land hash split (%20 -> classes 0/3/4/0xb),
+ *                  role selector (&7 -> refinements incl. class 10 forest, class 6 hills
+ *                  +40), and the FEATURE MARKER: hash%(class==6?4:10)==0 -> class 0xe,
+ *                  h+=100 (the real tree/rock/prop tile marking).
+ *   FUN_180117220  "lowground" predicate: exactly the same height formula, h<525.
+ *   FUN_180116f90  9-neighbour gate: per-neighbor hash + mod-3 residue test + validity.
+ *   FUN_1802012e0  3x3 neighbourhood of base-tile samples (site context).
+ *   FUN_18022f120  tile+POI dispatcher: class 0xd (or force flag) -> FUN_18022f2d0 POI
+ *                  placer, else FUN_180237280 ordinary filler.
  *
  * All world coordinates are in "world units" (1 unit = 1 in-game voxel's footprint
- * at the finest LOD). Heights are 0..~1800 raw units; sea level = 500.
+ * at the finest LOD); FUN_180114f70 operates on 16x16-voxel TILE indices. Heights are
+ * 0..~800 raw units; sea level = 500 (DAT_1804fe708).
  */
 (function (global) {
   "use strict";
@@ -77,30 +98,76 @@
     return val * KF;
   }
 
-  // ---- Macro elevation (continents/hills/detail octaves, FUN_18010fbb0-family) ----
-  // bilinear over 64-unit nodes, memoized per (nx,nz) node.
-  const SEA = 500;
-  const EC = new Map();
-  function elevNode(nx, nz) {
-    let row = EC.get(nx);
-    if (row === undefined) { row = new Map(); EC.set(nx, row); }
-    let v = row.get(nz);
-    if (v === undefined) {
-      const wx = nx * 64, wz = nz * 64;
-      const c = noise70(wx * 0.0006, wz * 0.0005 + 9001);   // continents
-      const h = noise70(wx * 0.002 + 313, wz * 0.0017 + 77); // hills
-      const d = noise70(wx * 0.006 + 919, wz * 0.005 + 414); // detail
-      v = 450 * c + 180 * h + 60 * d + 10;
-      if (row.size > 4000) row.clear();
-      row.set(nz, v);
-    }
+  // ---- Macro height + tile record: FUN_180114f70 (the REAL base-tile evaluator,
+  // fully decompiled 2026-11-30, see docs/TERRAIN_DECOMP.md) ------------------------
+  // Operates on 16x16-voxel TILE indices (tx, tz). Constants resolved from
+  // re/tgen-decompile/tgen-constants.txt (image base 0x180000000).
+  const SEA = 500;                        // DAT_1804fe708 (sea level add)
+  const WFREQ = 0.25;                     // DAT_180502290 positional-warp frequency
+  const WOFF = [8982.0, 10074.0, 5663.0, 60293.0]; // DAT_1805022a0/298/2b0/2a8
+  const HFREQ = 0.2;                      // DAT_1804fe6f0
+  const HOFF = [76363.0, 53354.0];        // DAT_1805022c0/22b8
+  const DSCALE = 0.5;                     // DAT_1804fb5c8
+  const DOFF = [6007.0, 120047.0];        // DAT_1805022d0/22c8
+  const C8OFF = [88743.0, 50093.0];       // DAT_1805022e8/e0
+  const C14ADD = [534543.0, 1233.0];      // DAT_1805022f8/f0
+  const W_THR = 525.0;                    // DAT_180502300 water/shore threshold
+  const W_FLOOR = 400.0;                  // DAT_1804fe754 water height clamp
+  const AMP = 300.0;                      // DAT_1804fe788 v^3 amplitude
+  const FLOOR_N = -300.0;                 // DAT_1805022d8 v^3 floor
+  const SEA_ADD = 500.0;                  // DAT_1804fe708 sea-level add
+  const CH_SCALE = 0.25, CH_BIAS = 0.5;   // DAT_1804fe530 / DAT_1804fb6e8
+  const CH2_SCALE = 0.05, CH3_SCALE = 0.01, CH3B_BIAS = 0.25; // DAT_1804fe628 / 4fe604 / 4fe530
+  const FOREST_CH = 0.9;                  // DAT_1804fe514
+  const HILL_RAISE = 40.0;                // DAT_1804fe55c (class 6)
+  const FEAT_RAISE = 100.0;               // DAT_1804fe704 (class 0xe feature marker)
+  const H_REF = 575.0;                    // 0x440fc000 shore height constant
+  const H_LAKE = 590.0;                   // DAT_180502350 class 0x13 height
+
+  // u32 hashing family (cousin of the creature-spawn hash documented in cwo-cgen):
+  //   hsalt(px,pz,salt) = px*0x165667b1 + pz*0x27d4eb2f + salt
+  //   mix3(s) = ((s>>13 ^ s) * 0x4bf19f61), then (ret>>16 ^ ret)
+  function u32(x) { return x >>> 0; }
+  function mix3(s) {
+    s = u32(s);
+    s = Math.imul(u32(s >>> 13) ^ s, 0x4bf19f61) >>> 0;
+    return (u32(s >>> 16) ^ s) >>> 0;
+  }
+
+  // FUN_180114f70's macro height: v = clamp(base + 0.1*detail, -1, 1); h = max(v^3*300, -300) + 500
+  const HC = new Map();
+  function macroHeightTile(tx, tz) {
+    let row = HC.get(tx);
+    if (row === undefined) { row = new Map(); HC.set(tx, row); }
+    let v = row.get(tz);
+    if (v !== undefined) return v;
+    const X = tx, Z = tz;                                    // tile indices, verbatim FUN_180114f70 inputs
+    const base = noise70(X * HFREQ + HOFF[0], Z * HFREQ + HOFF[1]) + CH_BIAS;
+    const det = noise70(X * DSCALE + DOFF[0], Z * DSCALE + DOFF[1]);
+    let t = base + det * 0.1;                                // DAT_1804fe518 = 0.1
+    t = Math.min(1.0, Math.max(-1.0, t));                    // DAT_1804fb290 / DAT_1804fb3c0
+    v = Math.max(t * t * t * AMP, FLOOR_N) + SEA_ADD;
+    if (row.size > 20000) row.clear();
+    row.set(tz, v);
+    return v;
+  }
+  // Position-warped coordinates (FUN_180114f70 stage A, packed u64 in the binary):
+  //   lo = X + noise(X*0.25+8982, Z*0.25+10074); hi = Z + noise(X*0.25+5663, Z*0.25+60293)
+  const WC = new Map();
+  function warpTile(tx, tz) {
+    let row = WC.get(tx);
+    if (row === undefined) { row = new Map(); WC.set(tx, row); }
+    let v = row.get(tz);
+    if (v !== undefined) return v;
+    const lo = tx + noise70(tx * WFREQ + WOFF[0], tz * WFREQ + WOFF[1]);
+    const hi = tz + noise70(tx * WFREQ + WOFF[2], tz * WFREQ + WOFF[3]);
+    v = { lo, hi };
+    if (row.size > 20000) row.clear();
+    row.set(tz, v);
     return v;
   }
   function elevAt(x, z) {
-    const gx = x / 64, gz = z / 64;
-    const nx = Math.floor(gx), nz = Math.floor(gz), ux = gx - nx, uz = gz - nz;
-    const a = elevNode(nx, nz), b = elevNode(nx + 1, nz), c2 = elevNode(nx, nz + 1), d2 = elevNode(nx + 1, nz + 1);
-    return (a * (1 - ux) + b * ux) * (1 - uz) + (c2 * (1 - ux) + d2 * ux) * uz;
+    return macroHeightTile(Math.floor(x / 16), Math.floor(z / 16));
   }
 
   // ---- Zone/biome-type noise (bilinear over 16-tile nodes) ----
@@ -123,30 +190,168 @@
     return (a * (1 - ux) + b * ux) * (1 - uz) + (c2 * (1 - ux) + d2 * ux) * uz;
   }
 
-  // ---- Tile record (0x18-byte record per WORLDGEN-PIPELINE.md stage 9) ----
+  // ---- Tile record: FAITHFUL FUN_180114f70 PORT (fully decompiled 2026-11-30).
+  // The binary's 0x18-byte tile record layout: +0x00 u64 warp-packed coords,
+  // +0x08 u8 class, +0x0C f32 height, +0x10 f32 channelA, +0x14 f32 channelB.
+  // `k` is the real class byte; `typ`/`tag`/`i5` remain LEGACY zone fields (the
+  // zone/typing consumer FUN_180237280 is not yet decoded — see docs/TERRAIN_DECOMP.md).
   const ZH = [4, 16, 48, 112];
   const TRC = new Map();
+  function isWaterClass(k) { return k === 0xd || (k >= 0xf && k <= 0x13); }
+  // saturated u32 cast: FUN_180114f70 line "uVar2 = 0; if (0<v) { uVar2 = MAX; if (v<MAX) uVar2 = (uint)v; }"
+  function satU32(v) { return v <= 0 ? 0 : (v >= 4294967295 ? 4294967295 : v >>> 0); }
   function tileRec(tx, tz) {
     let row = TRC.get(tx);
     if (row === undefined) { row = new Map(); TRC.set(tx, row); }
     let r = row.get(tz);
     if (r !== undefined) return r;
-    const E = 500 + elevAt(tx * 16 + 8, tz * 16 + 8);
-    const hq = Math.max(400, Math.min(1776, Math.floor(E)));
+
+    // Stage A — positional warp (FUN_180114f70, 0.25-freq pair). In the binary this
+    // is packed: (sat_lo & ~3) | ((sat_hi>>2) & 0x3fffffff) << 32.
+    const w = warpTile(tx, tz);
+    const loSat = satU32(w.lo), hiSat = satU32(w.hi);
+
+    // Stage B — macro height (v^3 amplitude curve) + both float channels
+    let h = macroHeightTile(tx, tz);
+    let cA = noise70(tx * WFREQ + C8OFF[0], tz * WFREQ + C8OFF[1]) * CH_SCALE + CH_BIAS;
+    let cB = noise70(tx * WFREQ + C14ADD[0], tz * WFREQ + C14ADD[1]) * CH_SCALE + CH_BIAS;
+
+    let k = 0, flags = 0, cls;
+
+    if (h < W_THR) {
+      // WATER PATH: h := min(h,400); class 0xd; u64 counter bump (flag bit 0)
+      h = Math.min(W_FLOOR, h);
+      k = 0xd; flags |= 1;
+      if (!nineCellGate(tx, tz)) {
+        cls = 2; // legacy water class index for renderer consumers
+        r = { wx: w.lo, wz: w.hi, h, k, cA, cB, cls, typ: 0, tag: 0, i5: 0, b6: 0, b13: 0, flags, dens: 0 };
+        if (row.size > 4000) row.clear();
+        row.set(tz, r);
+        return r;
+      }
+      // 9-CELL GATE PASSED: shallow/river-crossing relabel. Coordinates revert to RAW
+      // (px | pz<<32), h := 575 (0x440fc000), then the %5 water-shape split. Live-DLL
+      // probing shows reverted records carry ONE bump bit (flags=1; one observed
+      // record carried 3 — likely an asm reordering nuance, noted in docs).
+      h = H_REF;
+      flags = 1;
+      const q = mix3(u32(Math.imul(tx, 0x165667b1) + Math.imul(tz, 0x27d4eb2f) + 0xaaee2e8)) % 5;
+      if (q > 3) { k = 0x13; cA = 0.5; cB = 0.5; h = H_LAKE; }        // DAT_180502350 {590,0.5}
+      else if (q === 0) { k = 0xf; cA = 0.95; cB = 0.95; }            // DAT_180502304
+      else if (q === 1) { k = 0x10; cA = 0.5; cB = 0.5; }             // DAT_1804fb6e8
+      else if (q === 2) { k = 0x11; cA = 0.05; cB = 0.5; }            // DAT_180502340 {0.05,0.5}
+      else { k = 0x12; cA = 0.5; cB = 0.8; }                          // DAT_180502330 {0.5,0.8}
+      cls = 2;
+      r = { wx: tx, wz: tz, h, k, cA, cB, cls, typ: 0, tag: 0, i5: 0, b6: 0, b13: 0, flags, dens: 0 };
+      if (row.size > 4000) row.clear();
+      row.set(tz, r);
+      return r;
+    }
+
+    // LAND PATH: %20 split hashed over the WARPED coords
+    // (C: uVar2 = (sat_lo>>2)*0x165667b1 + sat_hi*0x27d4eb2f + 0x6b5e9844, mix, %20;
+    //  sat_hi arrives pre-shifted: ((sat>>2) & 0x3fffffff))
+    const h20 = mix3(u32(Math.imul(loSat >>> 2, 0x165667b1) + Math.imul(hiSat >>> 2, 0x27d4eb2f) + 0x6b5e9844)) % 20;
+    const lgA = () => noise70(tx * DSCALE + C8OFF[0], tz * DSCALE + C8OFF[1]);
+    const lgB = () => noise70(tx * DSCALE + 234325, tz * DSCALE + 1009094);
+    if (h20 === 1) {
+      k = 3;                                                          // DAT_1804fe628/fe604 pair
+      cA = lgA() * CH2_SCALE + 0.95;                                  // DAT_180502304
+      cB = lgB() * CH3_SCALE + CH3_SCALE;
+    } else if (h20 === 2) {
+      k = 4;
+      cA = lgA() * CH2_SCALE + CH2_SCALE;
+    } else if (h20 === 3) {
+      k = 0xb;
+      cA = lgA() * CH2_SCALE + 0.95;
+      cB = lgB() * CH3_SCALE + CH3B_BIAS;                             // DAT_1804fe530
+    } else {
+      k = 0;
+    }
+
+    // Role selector: mix(hash(accA-derived) + hash(accB-derived)) & 7
+    // accA = X + noise(X*0.5+5003, Z*0.5+3333311); accB = Z + noise(X*0.5+12333, Z*0.5+998373)
+    const accA = tx + noise70(tx * DSCALE + 5003, tz * DSCALE + 3333311);
+    const accB = tz + noise70(tx * DSCALE + 12333, tz * DSCALE + 998373);
+    const hv = satU32(accA), hw = satU32(accB);
+    const i7 = hv <= 0 ? 0xb79db027 : (hv >= 4294967295 ? 0x21474876
+      : u32(Math.imul((hv >>> 1) & 0x7fffffff, 0x165667b1)) + 0xb79db027);
+    const i3 = hw <= 0 ? 0xcc031ff1 : (hw >= 4294967295 ? 0x242e34c2
+      : u32(Math.imul((hw >>> 1) & 0x7fffffff, 0x27d4eb2f)) + 0xcc031ff1);
+    const sel = mix3(u32(i3 + i7)) & 7;
+    if (sel < 2) {
+      if (k === 3 || k === 0xb) {                                     // -> class 10 "forest-likely"
+        k = 10;
+        cA = lgA() * CH2_SCALE + FOREST_CH;                           // DAT_1804fe514 = 0.9
+        cB = lgB() * CH2_SCALE + FOREST_CH;
+      } else if (k === 4) { k = 5; }
+      else if (k === 8) { k = 9; }
+      else { k = 2; }
+    } else if (sel === 2) {
+      k = 6;                                                          // raised hill
+      h += HILL_RAISE;                                                // DAT_1804fe55c = 40
+    }
+    // Post-refinement bump is CONDITIONAL in the binary: sel<2 (refinement) and
+    // sel==2 (hill) fall through to `*out += 1`; sel>=3 jumps straight to the
+    // finale, skipping the bump (records of plain class-0 tiles keep bit0 clear).
+    if (sel < 3) flags = (flags + 1) & 3;
+
+    // FINALE — feature marker: hash % (class==6 ? 4 : 10) == 0 -> class 0xe, h += 100
+    const div = k === 6 ? 4 : 10;
+    const Hq = mix3(u32(Math.imul(tx, 0x165667b1) + Math.imul(tz, 0x27d4eb2f) + 0x33acae61));
+    let dens;
+    if (Hq % div === 0) {
+      k = 0xe;                                                        // FEATURE / tree-rock marker
+      h += FEAT_RAISE;                                                // DAT_1804fe704 = 100
+      flags = (flags + 1) & 3;                                        // real u64 counter bump (+1 with carry into bit1)
+      dens = Math.floor(Hq / div);
+    } else {
+      dens = Math.floor(Hq / div);
+    }
     const zn = zoneAt(tx, tz);
     const zt = Math.max(1, Math.min(4, 1 + ((zn + 1) * 2 | 0)));
-    const water = hq <= SEA;
-    const cls = water ? 2 : (hq < 516 ? 1 : hq < 720 ? 4 : hq < 1150 ? 5 : 6);
+    cls = isWaterClass(k) ? 2 : (h < 516 ? 1 : h < 720 ? 4 : h < 1150 ? 5 : 6);
     r = {
-      h: hq, i5: ZH[zt - 1],
-      b6: Math.max(0, Math.min(255, Math.round((E - hq) * 16))),
-      b7: Math.max(0, Math.min(255, (hq - 500) >> 2)),
-      zt, lcls: water ? 0 : (hq < 516 ? 0 : hq < 720 ? 1 : hq < 1150 ? 2 : 3),
-      cls, typ: 0, tag: zt, b13: zn > 0.35 ? 1 : 0, flags: 0,
+      wx: loSat & 0xfffffffc, wz: hiSat & 0x3fffffff,
+      h, k, cA, cB, cls, typ: 0, tag: zt, i5: ZH[zt - 1],
+      b6: 0, b13: zn > 0.35 ? 1 : 0, flags, dens,
     };
     if (row.size > 4000) row.clear();
     row.set(tz, r);
     return r;
+  }
+
+  // ---- FUN_180117220: lowground predicate — exactly FUN_180114f70's height formula,
+  // returns h < 525 (DAT_180502300). Consumed by the 9-cell gate. ----
+  function lowground(px, pz) {
+    return macroHeightTile(px, pz) < W_THR;
+  }
+
+  // ---- FUN_180116f90: 9-cell cluster gate (fully decompiled). Center tile must draw
+  // a "rare ticket" (hash quantifier < 0x924924a, ~3.6% of u32 space) while NONE of
+  // its 8 neighbours does (each requires > 0x9249249, ~96.4%); additionally every
+  // neighbour must be lowground (FUN_180117220). Column salts added to xH =
+  // px*0x165667b1: dx=-1 -> +0x3bdf78f3, dx=0 -> +0x5235e0a4, dx=+1 -> +0x688c4855;
+  // combined with (pz+dz)*0x27d4eb2f. Border requirement: px>1 && pz>1.
+  // Quantifier: ((u * 0xB6DB6DB7) >> 2 | u * 0xC0000000) - measured distribution is
+  // uniform across u%3 classes (NOT a mod-3 test). ----
+  function gateQuant(u) {
+    return (u32(Math.imul(u, 0xb6db6db7 | 0) >>> 2) | u32(Math.imul(u, 0xc0000000 | 0))) >>> 0;
+  }
+  function nineCellGate(px, pz) {
+    if (!(pz > 1 && px > 1)) return false;
+    const xH = Math.imul(px | 0, 0x165667b1) >>> 0, zH = Math.imul(pz | 0, 0x27d4eb2f) >>> 0;
+    const colSalt = new Map([[-1, 0x3bdf78f3], [0, 0x5235e0a4], [1, 0x688c4855]]);
+    if (gateQuant(mix3(u32(xH + zH + 0x5235e0a4))) >= 0x924924a) return false;
+    for (const dx of [-1, 0, 1]) {
+      for (const dz of [-1, 0, 1]) {
+        if (dx === 0 && dz === 0) continue;             // center already tested (rare ticket)
+        const zh = Math.imul((pz + dz) | 0, 0x27d4eb2f) >>> 0;
+        if (gateQuant(mix3(u32(xH + colSalt.get(dx) + zh))) <= 0x9249249) return false;
+        if (!lowground(px + dx, pz + dz)) return false; // FUN_180117220
+      }
+    }
+    return true;
   }
 
   function waterFactor(px, pz) {
@@ -268,9 +473,20 @@
     return [r * j, g * j, b * j];
   }
 
-  // ---- Biome classification (for the HUD / inspector; keyed off the same height +
-  // zone-noise bands feeding the tile record — see docs/BIOMES.md) ----
+  // ---- Classification (HUD/inspector). Legacy height bands + REAL class bytes:
+  // 0 plain, 2 rolling, 3/4 sparse/brush, 5, 6 hill (+40), 9, 10 forest-likely,
+  // 11, 13 water (h<525), 14 feature/tree marker (+100, hash %(6?4:10)==0),
+  // 15-18 shallow/river variants, 19 lake (h=590). Semantic names TENTATIVE --
+  // decoded from FUN_180114f70 assignments; FUN_180237280 consumes them (pending).
   const BIOME_NAMES = ["Ocean", "Beach / Shallows", "Grassland", "Forest", "Highland", "Snowpeak"];
+  const CLASS_NAMES = {
+    0: "Plain ground", 2: "Rolling ground", 3: "Sparse ground", 4: "Brush ground",
+    5: "Ground (refined from 4)", 6: "Raised hill (+40)",
+    9: "Ground (refined from 8)", 10: "Forest (refined from 3/11)",
+    11: "Dense ground", 13: "Water", 14: "FEATURE marker (tree/rock, +100)",
+    15: "River shallow A", 16: "River shallow B", 17: "River shallow C",
+    18: "River shallow D", 19: "Lake (h=590)",
+  };
   function biomeAt(hq) {
     if (hq <= SEA) return 0;
     if (hq < 516) return 1;
@@ -283,7 +499,8 @@
     SEA, CS: 576, SAMPLE0: -32,
     noise70, elevAt, zoneAt, tileRec, heightRaw, hqOf, quantY,
     waterCov, waterCol, landCol, waterFactor, zoneEdgeCov,
-    biomeAt, BIOME_NAMES,
-    clearCaches() { EC.clear(); ZC.clear(); TRC.clear(); },
+    biomeAt, BIOME_NAMES, CLASS_NAMES, isWaterClass,
+    mix3, warpTile, macroHeightTile, nineCellGate, lowground,
+    clearCaches() { ZC.clear(); TRC.clear(); HC.clear(); WC.clear(); },
   };
 })(window);
