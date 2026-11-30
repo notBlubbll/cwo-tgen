@@ -103,7 +103,8 @@ offsets -3..+3 around it; the HUD adds HALF a tile before rounding, the open
 map does not. Maximum span at LOD 64 is 57 discovery cells, so rounding the
 left edge down by up to 7 cells still fits all 64 rows and reduces cache
 invalidations while panning. Origin clamps to `0x1000000 - 64` (the world is
-0x1000000 world units = 65536 discovery cells across).
+0x1000000 world units = 65536 discovery cells across; see
+`docs/WORLD_AND_COORDINATES.md` for the full coordinate-system breakdown).
 
 ### 2b. The CWO+ reveal hook (what WE built on this, working 2026-11)
 
