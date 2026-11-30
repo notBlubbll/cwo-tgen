@@ -542,6 +542,7 @@
 
   // ---- THE height chain (WorldPlaces.cpp outer + GeometryWorld.cpp final, verbatim) -
   const HT_CACHE = new Map();
+  const SURF_CACHE = new Map();
   function heightImpl(x, y, mode) {
     const key = x + "," + y + "," + (mode || 0);
     const hit = HT_CACHE.get(key);
@@ -573,12 +574,29 @@
     const poisonRiver = poisonChannels(x, y, road, undeadW, mountainsW, area);
     const cliffs = mountainCliffs(x, y, elevation, mountainsW, river, lavaRiver, poisonRiver, road, area);
     const desert = desertness(s);
-    const sand = sandAmount(x, y, humidity(s), cliffs, desert);
+    const hum = humidity(s);
+    const temp = temperature(s, area.type, area.influence);
+    const sand = sandAmount(x, y, hum, cliffs, desert);
     const level = heightFinal(x, y, elevation, cliffs, river, lavaRiver, poisonRiver,
       sand, road, mountainsW, area, mode || 0, s, mountainsW);
     if (HT_CACHE.size > 400000) HT_CACHE.clear();
     HT_CACHE.set(key, level);
+    // surface envelope for the renderer (colors/paving/carving), same point domain
+    SURF_CACHE.set(x + "," + y, {
+      level, street: road, cliffs, cave: caveDensity(x, y, area.type, area.influence),
+      sand, river, lavaRiver, poisonRiver, temp, hum,
+      mountains: mountainsW, firelands: firelands, undead: undeadW, desert,
+      biome: s.nearestBiome, areaType: area.type, areaInfluence: area.influence,
+    });
+    if (SURF_CACHE.size > 400000) SURF_CACHE.clear();
     return level;
+  }
+  // surface envelope at a point (computes the height if not cached — the render
+  // path queries height first, so this is a cache hit there)
+  function surfaceInfo(x, y) {
+    let v = SURF_CACHE.get(x + "," + y);
+    if (v === undefined) { heightImpl(x, y, 0); v = SURF_CACHE.get(x + "," + y); }
+    return v;
   }
   function areaInfluenceOf(area) { return area.influence; }
 
@@ -776,7 +794,8 @@
     sampleAt, biomeSample, findNearestRegion, landBiome, landCenter,
     streetAmount, valleyWater, lavaChannels, poisonChannels, mountainCliffs,
     sandAmount, caveDensity, hillRidge, isBeach, roadWeight,
-    clearCaches() { LC_CACHE.clear(); LB_CACHE.clear(); HT_CACHE.clear(); },
+    surfaceInfo,
+    clearCaches() { LC_CACHE.clear(); LB_CACHE.clear(); HT_CACHE.clear(); SURF_CACHE.clear(); },
     LEVEL_TO_VIEWER: 500,        // viewer scale: hq = 500 + level (sea 500 = level 0)
   };
 })(window);

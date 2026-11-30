@@ -162,15 +162,56 @@
     const N = BPZ + 1; // 65x65 samples at pitch 1 (inclusive edges)
     const H = new Int32Array(N * N), C = new Float32Array(N * N * 3);
     let minH = Infinity, maxH = -Infinity, landN = 0;
+    // REAL SURFACE COLORING (2019 groundColor/harvestColors programme adapted to
+    // the decompiled envelope — climate/rock/sand/snow/paving/cave, documented):
+    // water / rock (cliffs) / sand / snow (temp+h) / grass (humidity<->dry,
+    // jungle heat) + road paving (streetAmount > 0.5, masonry) + CAVE CARVING
+    // (cliff columns with caveDensity > 0.45 get a dark 4-voxel notch = the
+    // cave-mouth carve; full below-ground CaveBuilder interiors remain a gap).
+    const WD = window.World2019;
+    const carves = new Int8Array(N * N); // cave-mouth depth per column
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const wx = ox + i, wz = oz + j;
       const hq = Math.round(T.heightRaw(wx, wz)); // integer voxel height (floor(level))
       const q = j * N + i;
+      let carve = 0;
       H[q] = hq;
+      const sf = WD ? WD.surfaceInfo(wx, wz) : null;
+      let r, g, b;
+      if (sf && hq > T.SEA) {
+        // wet-under-water flood (verbatim: valleyWater > threshold floods to place level)
+        const flooded = sf.river > 0.5;
+        const hEff = hq - carve;
+        if (sf.cliffs > 0.55) {
+          const st = 0.85 + 0.15 * ((wx ^ wz) & 1);
+          r = 122 * st; g = 120 * st; b = 118 * st;                        // rock face
+          if (sf.cave > 0.45) { carve = 5; r = 52; g = 46; b = 42; }       // cave-mouth carve
+        } else if (sf.sand > 0.6 || sf.areaType === 37 /* beach */) {
+          r = 216; g = 199; b = 146;                                       // sand
+        } else if (sf.temp < 0.18 || hq > 720) {
+          r = 232; g = 236; b = 243;                                       // snow
+        } else {
+          const dry = Math.max(0, Math.min(1, 1 - sf.hum));
+          r = 150 - 60 * (1 - dry); g = 140 + 20 * (1 - dry); b = 70 - 10 * (1 - dry);
+          if (sf.temp > 0.65) { r = 60 + 30 * dry; g = 150 - 20 * dry; b = 50; } // jungle-green
+          if (flooded) { r = 110; g = 100; b = 66; }                       // wet ground
+        }
+        // ROAD PAVING (the real streetAmount masonry effect)
+        if (sf.street > 0.5 && !flooded) {
+          const pw = Math.min(1, (sf.street - 0.5) * 6);
+          r = r + (146 - r) * pw; g = g + (138 - g) * pw; b = b + (124 - b) * pw;
+        }
+      } else if (hq <= T.SEA) {
+        const wc = T.waterCol(hq, T.waterCov(wx, wz));
+        r = wc[0] * 255; g = wc[1] * 255; b = wc[2] * 255;
+      } else {
+        const lc = T.landCol(hq, wx, wz);
+        r = lc[0] * 255; g = lc[1] * 255; b = lc[2] * 255;
+      }
+      if (carve) { carves[q] = carve; H[q] = hq - carve; minH=Math.min(minH,H[q]); }
       minH = Math.min(minH, hq); maxH = Math.max(maxH, hq);
       if (hq > T.SEA) landN++;
-      const col = hq <= T.SEA ? T.waterCol(hq, T.waterCov(wx, wz)) : T.landCol(hq, wx, wz);
-      C[q * 3] = col[0]; C[q * 3 + 1] = col[1]; C[q * 3 + 2] = col[2];
+      C[q * 3] = r / 255; C[q * 3 + 1] = g / 255; C[q * 3 + 2] = b / 255;
     }
 
     // Re-base Y to the zone's own lowest voxel so the mesh sits near scene y=0 —
@@ -366,10 +407,14 @@
       const pc0x = Math.floor(ox / P.BLOCKS_PER_PLACE) - 1, pc1x = Math.floor((ox + CS) / P.BLOCKS_PER_PLACE) + 1;
       const pc0z = Math.floor(oz / P.BLOCKS_PER_PLACE) - 1, pc1z = Math.floor((oz + CS) / P.BLOCKS_PER_PLACE) + 1;
       let realCount = 0;
+      const renderedPairs = new Set(); // large places are 2x2 PAIRS: render ONCE
       for (let cyc = pc0z; cyc <= pc1z; cyc++) {
         for (let cxc = pc0x; cxc <= pc1x; cxc++) {
+          const pairKey = (cxc >> 1) + "," + (cyc >> 1);
+          if (renderedPairs.has(pairKey)) continue;
           const site = RS.siteFor(cxc, cyc, env);
-          if (!site) continue;
+          if (!site) { renderedPairs.add(pairKey); continue; }
+          renderedPairs.add(pairKey);
           const vox = RS.emit(site, env);   // absolute world-unit coords, c 0..255
           if (!vox || !vox.length) continue;
           realCount++;
