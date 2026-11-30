@@ -264,21 +264,41 @@
       }
     } else if ((selector === 1 || selector === 2 || selector === 15) && WD && OW) {
       // HOUSE/CASTLE/TOWER + THE VILLAGE: real buildCellStructure cells +
-      // wallStoneRGB masonry coloring. VILLAGE (1) = the WHOLE HAMLET: every
-      // 16-unit cell of the place's central 16x16-cell area (3x3-cell plots
-      // with houses/fields, the real zoneBuildingType decisions), not one cell.
-      const RANGE = selector === 1 ? 8 : 1;   // village: 16x16-cell area (8 cells each way)
-      for (let cy = -RANGE; cy <= RANGE; cy++) for (let cx = -RANGE; cx <= RANGE; cx++) {
-        const st = WD.buildCellStructure ? WD.buildCellStructure(cx, cy) : null;
-        if (!st || !st.vox) continue;
-        for (const [key, c] of st.vox) {
-          const [x, y, z] = key.split(",").map(Number);
-          const stone = OW.wallStoneRGB(x + 2147483000, y + 2147483000, z, 0x21);
-          // colored classes (fields/crops) keep their own color; stoneGRAY for built
-          const col = (st.type >= 27 && st.type <= 34) ? c : stone;
-          (vox = vox || []).push({
-            x: x - 8 + cx * 16, y: z - st.level, z: y - 8 + cy * 16, c: col,
-          });
+      // wallStoneRGB masonry. VILLAGE (1) = a REAL VILLAGE LOT: scan outward
+      // for the nearest VILLAGE place cell (place (0,0) special-cases to the
+      // starter house, so skip it) and emit its full 16x16-cell area.
+      if (selector === 1) {
+        let pc = null;
+        outer:
+        for (let r = 1; r <= 40 && !pc; r++) {
+          for (let cy = -r; cy <= r && !pc; cy++) for (let cx = -r; cx <= r && !pc; cx++) {
+            if (Math.max(Math.abs(cx), Math.abs(cy)) !== r) continue; // ring only
+            if (P.isLargePlace(cx, cy) && P.locationType(cx, cy, true) === P.PLACE.VILLAGE) pc = [cx, cy];
+          }
+        }
+        pc = pc || [4, -20];
+        for (let cy = 0; cy < 16; cy++) for (let cx = 0; cx < 16; cx++) {
+          const cellX = pc[0] * 64 + cx, cellY = pc[1] * 64 + cy;
+          const st = WD.buildCellStructure ? WD.buildCellStructure(cellX, cellY) : null;
+          if (!st || !st.vox) continue;
+          for (const [key, c] of st.vox) {
+            const [x, y, z] = key.split(",").map(Number);
+            const stone = OW.wallStoneRGB(x + 2147483000, y + 2147483000, z, 0x21);
+            const col = (st.type >= 27 && st.type <= 34) ? c : stone;
+            (vox = vox || []).push({
+              x: x + cx * 16 - 128, y: z - st.level, z: y + cy * 16 - 128, c: col,
+            });
+          }
+        }
+      } else {
+        // CASTLE/TOWER: the single-cell real structure at the origin
+        const st = WD.buildCellStructure ? WD.buildCellStructure(0, 0) : null;
+        if (st && st.vox) {
+          for (const [key, c] of st.vox) {
+            const [x, y, z] = key.split(",").map(Number);
+            const stone = OW.wallStoneRGB(x + 2147483000, y + 2147483000, z, 0x21);
+            (vox = vox || []).push({ x: x - 8, y: z - st.level, z: y - 8, c: stone });
+          }
         }
       }
     }
