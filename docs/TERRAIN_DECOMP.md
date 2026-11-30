@@ -233,6 +233,51 @@ deferred — this is the next big read):
 `FUN_180236130` (size 4227) runs afterwards as the post pass;
 `FUN_180237280` (size 7622) is the ordinary (non-POI) tile filler.
 
+### 7c. The REAL landmark trees/rocks (`js/real-structure-builder.js` Landmark class)
+
+Transcribed verbatim from the 2019 `LandmarkBuilder.cpp` (the actual game's
+tree generator — 41KB, 15 methods). Feature tiles (0.2.5 class `0xe`) are
+LANDMARK SPAWNS: cell-centre anchor (`cellX*BlocksPerCell + 8`, verbatim),
+species by the climate mapping, dims from the record.
+
+Primitives (verbatim): `trunk` (per-level tapered circles, brightness stripes
+`(int)sqrt(d2)%2 * 0.2 + 1.3` on the inner wood), `stumpFlare` (cubic-ease
+flare), `sphere`, `disk`, `ovalLeaves` (noise-displaced ellipsoid
+`noise(bx*2/radius, by*2/radius)*0.3`, air-only writes, dz in [-hh-2, hh+2]),
+`buildBranch` (stepping spheres), `hangingLeaves`, `prostrateTrunkX/Y`.
+
+Species profiles (verbatim shape comments from the C++):
+- **oak**: trunk 10% of width tapering to 80%, four roots (`branch` diag
+  down), five branches, leaves 0.45 ratio, five clumps 6..12 jittered ±5.
+- **evergreen**: flared trunk 15% of half-width, 30 branches spiralling
+  0.3π apart from 20..40% of height, drooping and shorter toward the top,
+  drawn as discs; top tuft.
+- **birch**: WHITE flecked trunk radius 5%, four roots, five TWIGS (a third
+  of the width) over the upper half, tip foliage 50..75% of half width.
+- **jungleTree**: trunk 10% darkening to half the foliage colour, four
+  roots, five branches over the upper half, HANGING foliage layers 75..100%.
+- **radialPalm**: 20% taller, trunk bending a quarter-width (fixed-point
+  displacement `(1-rem²)·0.25·width`), tapering by 75%, alternating bright
+  levels (85%/100%), 5-7 fronds, 5 blocks wide at the base, cubic droop.
+- **rock** (CaveBuilder.addPeak profile): stepped noisy cone, striped shades.
+
+Sizes (verbatim `World::townSizeC/D`): height `random(x+19718956,y)%10+12`
+(12..21), width `random(x+50056340,y)%10+20` (20..29); GREAT OAK ×3 height /
+50 wide; ROCK 64 wide / 40 tall; TALLROCK 64/80. Viewer dims: width = one
+16-unit cell (the 0.2.5 feature-cell scale), height = the record's own
+occupancy (top − base), clamped 10..60.
+
+Species↔climate mapping (`landmarkSpecies`): temp<0.35 → evergreen,
+>0.65+humid>0.55 → jungle, >0.7+dry → palm, cool+wet → birch, else oak —
+indexed from `World2019.sampleAt`'s real temperature/humidity. In-game the
+species is chosen by `streetBuildingType`'s realm/biome lottery
+(`BuildingOak/Evergreen/Birch/JungleTree/Palm` per climate tests, verbatim
+cases); the viewer's mapping is the honest equivalent (documented).
+
+Rendering: all landmark voxels merge into ONE culled-face zone geometry
+(hidden faces culled via the occupancy set) — a 64×64 zone with ~45 feature
+tiles builds ~980k triangles in a single draw call.
+
 ### 7a. FUN_180237280 decoded — BOTH paths converge on the same placement machinery
 
 `void FUN_180237280(int px, int pz, char* tilesOut)` (7622B, fully decompiled):

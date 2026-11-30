@@ -177,22 +177,34 @@
     // purely a viewer convenience, does not affect any generation math above.
     const baseY = minH;
 
-    const positions = [], colors = [], indices = [];
+    const positions = [], norms = [], colors = [], indices = [];
+    let vc = 0;
     const s = VOXEL_SCALE;
-    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-      const q = j * N + i;
-      positions.push(i * s, (H[q] - baseY) * s, j * s);
-      colors.push(C[q * 3], C[q * 3 + 1], C[q * 3 + 2]);
-    }
     for (let j = 0; j < N - 1; j++) for (let i = 0; i < N - 1; i++) {
-      const a = j * N + i, b = a + 1, c = a + N, d = c + 1;
-      indices.push(a, c, b, b, c, d);
+      const q = j * N + i;
+      const h = H[q], r = C[q * 3], g = C[q * 3 + 1], b = C[q * 3 + 2];
+      const x0 = i * s, z0 = j * s, x1 = (i + 1) * s, z1 = (j + 1) * s;
+      const y = (h - baseY) * s;
+      // flat TOP of the voxel column (unshared verts, normal up)
+      positions.push(x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0);
+      for (let k = 0; k < 4; k++) { norms.push(0, 1, 0); colors.push(r, g, b); }
+      indices.push(vc, vc + 1, vc + 2, vc, vc + 2, vc + 3); vc += 4;
+      // SIDE WALLS where the neighbour column is lower (the visible cube step)
+      const wall = (ax0, az0, ax1, az1, lo, hi, rr, gg, bb) => {
+        positions.push(ax0, lo, az0, ax1, lo, az1, ax1, hi, az1, ax0, hi, az0);
+        const dk = 0.62;
+        for (let k = 0; k < 4; k++) { norms.push(0, 0.4, 0); colors.push(rr * dk, gg * dk, bb * dk); }
+        indices.push(vc, vc + 1, vc + 2, vc, vc + 2, vc + 3); vc += 4;
+      };
+      const hr = H[q + 1], hd = H[q + N];
+      if (hr < h) wall(x1, z0, x1, z1, (hr - baseY) * s, y, r, g, b);
+      if (hd < h) wall(x0, z1, x1, z1, (hd - baseY) * s, y, r, g, b);
     }
     const geom = new THREE.BufferGeometry();
     geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(norms, 3));
     geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
     geom.setIndex(indices);
-    geom.computeVertexNormals(); // smooth slope shading (voxel-gradient lighting)
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, wireframe: wireframeMode });
     const mesh = new THREE.Mesh(geom, mat);
 
@@ -207,43 +219,70 @@
     waterMesh.userData.isWater = true;
     mesh.add(waterMesh);
 
-    // FEATURE OBJECTS (the real meaning of class 0xe): a feature tile's record
-    // h marks the TOP of the occupying tree/rock, not ground. Render the feature
-    // as an object at voxel proportions: trunk ~2 voxels, canopy per occupancy.
-    // Heuristic silhouette with real marker/heights/positions (2019 PlantBuilder
-    // recipes use zone-seeded srand + non-deterministic rand(); exact species
-    // silhouettes would need that emulation — documented gap).
-    const feats = new THREE.Group();
-    const unit = new THREE.BoxGeometry(1, 1, 1);
-    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6e553c });
-    const leafMat = new THREE.MeshLambertMaterial({ color: 0x407a38 });
-    const rockMat = new THREE.MeshLambertMaterial({ color: 0x7f7f7f });
+    // FEATURE OBJECTS — the REAL landmark trees/rocks (verbatim 2019 LandmarkBuilder
+    // profiles: trunk taper + roots + branches + noise-displaced leaf ellipsoids /
+    // evergreen spiral discs / rocky peak). Class 0xe feature tiles = landmark spawns:
+    // cell-centre anchor (cellX*BlocksPerCell + 8, verbatim), species by the real
+    // climate mapping (temperature/humidity via World2019.sampleAt), dims from the
+    // record (width = one 16-unit cell, height = the record's occupancy). ALL voxels
+    // merge into ONE culled-face zone geometry (single draw call, hidden voxels culled).
+    const RS = window.RealStructures;
+    const fPositions = [], fNorms = [], fColors = [], fIndices = [];
+    let fvc = 0, featVoxCount = 0;
+    const featCache = new Map();
+    const occ = new Set();
+    const okey = (x, y, z) => x + "|" + y + "|" + z;
+    const raw = [];
+    const gyBase = 0;
     for (let j = 0; j < BPZ; j++) for (let i = 0; i < BPZ; i++) {
       const f = T.featureAt(ox + i + 0.5, oz + j + 0.5);
       if (!f) continue;
-      const hgt = f.top - f.base;                       // occupancy height (voxels)
-      const gx = (i + 0.5) * s, gz = (j + 0.5) * s;
-      const gy = (f.base - baseY) * s;                  // ground under the feature
-      if (f.kind === "tree") {
-        const trunkH = Math.max(3, hgt * 0.45);
-        const trunk = new THREE.Mesh(unit, trunkMat);
-        trunk.scale.set(1.6 * s, trunkH * s, 1.6 * s);
-        trunk.position.set(gx, gy + trunkH * s / 2, gz);
-        feats.add(trunk);
-        const canopyR = hgt * 0.36;
-        const canopy = new THREE.Mesh(unit, leafMat);
-        canopy.scale.set(canopyR * 2.6 * s, canopyR * 2.2 * s, canopyR * 2.6 * s);
-        canopy.position.set(gx, gy + hgt * s - canopyR * s, gz);
-        feats.add(canopy);
-      } else {
-        const rock = new THREE.Mesh(unit, rockMat);
-        rock.scale.set(hgt * 0.85 * s, hgt * 0.7 * s, hgt * 0.85 * s);
-        rock.position.set(gx, gy + hgt * 0.35 * s, gz);
-        rock.rotation.y = (i ^ j) & 3;
-        feats.add(rock);
+      const clim = window.World2019 ? window.World2019.sampleAt(ox + i, oz + j) : null;
+      const temp = clim ? clim.temperature : 0.5, hum = clim ? clim.humidity : 0.5;
+      const rk = (f.kind === "rock" ? "r" : "t") + Math.round(temp * 10) + Math.round(hum * 10) + Math.round((f.top - f.base) / 8);
+      let shape = featCache.get(rk);
+      if (!shape) {
+        const lm = RS.landmarkForTile(f.tx, f.tz, f.base, f.top, temp, hum, f.kind);
+        const list = [];
+        for (const [key, cc] of lm.voxels.voxels) {
+          const [x, y, z] = key.split(",").map(Number);
+          list.push({ x, y, z, c: cc });
+        }
+        shape = list;
+        featCache.set(rk, shape);
+      }
+      featVoxCount += shape.length;
+      for (const v of shape) {
+        const lx = i + (v.x - 8), ly = j + (v.y - 8), lz = v.z;
+        raw.push([lx, ly, lz, v.c]);
+        occ.add(okey(lx, ly, lz));
       }
     }
-    return { mesh, feats, triangles: indices.length / 3, cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
+    const FFACES = [
+      [1, 0, 0, [[1,0,1],[1,0,0],[1,1,0],[1,1,1]]], [-1, 0, 0, [[0,0,0],[0,0,1],[0,1,1],[0,1,0]]],
+      [0, 1, 0, [[0,1,1],[1,1,1],[1,1,0],[0,1,0]]], [0, -1, 0, [[0,0,0],[1,0,0],[1,0,1],[0,0,1]]],
+      [0, 0, 1, [[0,0,1],[1,0,1],[1,1,1],[0,1,1]]], [0, 0, -1, [[1,0,0],[0,0,0],[0,1,0],[1,1,0]]],
+    ];
+    for (const [lx, ly, lz, c] of raw) {
+      for (const [dx, dy, dz, verts] of FFACES) {
+        if (occ.has(okey(lx + dx, ly + dy, lz + dz))) continue;
+        for (const [vx, vy, vz] of verts) {
+          fPositions.push((lx + vx) * s, gyBase + (lz + vz) * s, (ly + vy) * s);
+          fNorms.push(dx, dz, -dy);
+          fColors.push(c[0] / 255, c[1] / 255, c[2] / 255);
+        }
+        fIndices.push(fvc, fvc + 1, fvc + 2, fvc, fvc + 2, fvc + 3);
+        fvc += 4;
+      }
+    }
+    const fGeom = new THREE.BufferGeometry();
+    fGeom.setAttribute("position", new THREE.Float32BufferAttribute(fPositions, 3));
+    fGeom.setAttribute("normal", new THREE.Float32BufferAttribute(fNorms, 3));
+    fGeom.setAttribute("color", new THREE.Float32BufferAttribute(fColors, 3));
+    fGeom.setIndex(fIndices);
+    const feats = new THREE.Mesh(fGeom, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    feats.userData.voxCount = featVoxCount;
+    return { mesh, feats, triangles: indices.length / 3 + fvc / 3, cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
   }
 
   function markerSprite(color, label, small) {
