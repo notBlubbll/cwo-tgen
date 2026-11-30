@@ -464,6 +464,7 @@
         [0, 0, 1, [[0,0,1],[1,0,1],[1,1,1],[0,1,1]]], [0, 0, -1, [[1,0,0],[0,0,0],[0,1,0],[1,1,0]]],
       ];
       const okey2 = (x, y, z) => x + "|" + y + "|" + z;
+      const s2 = VOXEL_SCALE;
       for (const [wx, wy, wz, c] of cRaw) {
         for (const [dx, dy, dz, verts] of CFACES) {
           if (cOcc.has(okey2(wx + dx, wy + dy, wz + dz))) continue;
