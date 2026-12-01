@@ -30,8 +30,12 @@ All three are 0.2.5-native, read directly from the live binary's own decompile
    by the window-sampling stage (not a 4th namespace).
 2. **Namespace B — post-voxel `BlockType` enum** (gameplay `getBlock()`): `Air=0, Solid=1,
    Water=2, Wet=3, Grass=4, Ground=5, Building=6, Tree=7, Leaves=8, Sand=9, Snow=10,
-   SnowLeaves=11, Path=13, Rock=14, Lava=17, Cave=18, Poison=19, LightSource=20,
-   Storey0..7Floor=23-30`.
+   SnowLeaves=11, Undergrowth=12, Path=13, Rock=14, (15 unused), Ladder=16, Lava=17, Cave=18,
+   Poison=19, LightSource=20, (21/22 unused), Storey0..7Floor=23-30`. 12/15/16/21/22 are named
+   from the real 2019 release source (`docs/MATERIALS.md` §2, 2026-12-01 update) — the enum
+   *values* are 0.2.5-confirmed (the `FUN_180347d70` classifier decode) but the specific roles of
+   12 (undergrowth plant) and 16 (ladder) are 2019-cited, not yet independently found in Omega's
+   own spawn code; 15/21/22 are confirmed dead code even in the real 2019 release.
 3. **Namespace C — stored per-voxel MATERIAL byte** (plotme/flatpatch RE): `0`=air,
    `1`=feature, `3`=wood, `4`=foliage, `5/9`=grass/snow-grass (`mat=5+cond*4`), `6`=dirt/
    stone, `8`=bark, `10`=shallow water, `11`=grass tuft, `17/21`=rock (`mat=0x11|cond<<2`),

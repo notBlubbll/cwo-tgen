@@ -80,14 +80,50 @@ embedded string table (Omega ships none for this enum) — so treat the numbers 
 | 8 | Leaves | co-occurs with grass/lightsource/sand/snow/tree/water |
 | 9 | Sand | ditto |
 | 10 | Snow | classifier: `type==10 → result \|= 4\|8`; also the bit-set {0,10,20}=Air/Snow/Lightsource path |
-| 11-13 | SnowLeaves / (12) / Path | classifier: `type-0xb < 2 → result \|= 0x400` |
-| 13-16 | Path/Rock/(15)/(16) | classifier: `type-0xd < 3 → result \|= LUT[type]`, flag LUT at `.rdata` |
+| 11-13 | SnowLeaves / Undergrowth (12) / Path | classifier: `type-0xb < 2 → result \|= 0x400` |
+| 13-16 | Path/Rock/(15)/Ladder (16) | classifier: `type-0xd < 3 → result \|= LUT[type]`, flag LUT at `.rdata` (`type16->0` — contributes no flag bits in *this* classifier) |
 | 14 | Rock | LUT entry, bit 22 |
 | 17 | Lava | classifier: `(type & ~4)==0x11 → result \|= 0x800` (type ∈ {17, 21}) |
 | 18 | Cave | co-occurs with poison/lava/lightsource/snow/grass/sand/tree/water in a 29 KB Omega function |
 | 19 | Poison | ditto |
 | 20 | LightSource | classifier: `type==0x14 → continue` (own light, doesn't get cleared); special-cased in the bit-set test |
 | 23-30 | Storey0Floor..Storey7Floor | confirmed twice: a storey-builder write (`m_fillType = storey + 23`) and an independent range-check (`type >= 23 && <= 30`); `pbVar21[-8]==0x1e` (30, Storey7Floor) is the literal ceiling case |
+
+**2026-12-01 update — names for 12/15/16/21/22, sourced from the actual 2019 release (not yet
+independently re-confirmed against Omega's own spawn code):** `Infinite-Cubes/release` is a
+from-scratch reimplementation of the real shipped `cubeworld.exe` 1.0.0-1 x64 (distinct from
+`cubeworld2`, which is 2019 content on the older Alpha engine — do not conflate the two). Its
+`include/cube/BlockIds.h` is the same reference this project's `matdebug025.h` QA room already
+cites by name ("Names now match the 2019 BlockType enum (from BlockIds.h)"); reading the actual
+usage sites in that source tree resolves three of this document's four previously-blank IDs:
+
+- **12 = Undergrowth** (dark grass/plant ground cover): `Zone.cpp` spawns a `Plant` with
+  `scale=0.075f`, `flags=PlantFlagNeedsSupport|PlantFlagSway`, type chosen between
+  `PlantGrassDark1/2` and `PlantDarkPlant1/2` (models `grass-dark1/2.cub`, `dark-plant1/2.cub`)
+  on every cell of this type. Independently, `World.cpp` groups it with `BlockLeaves` for
+  `CreatureFlagOnFoliage` and `World.h`'s `cubeLight` groups it with `BlockSnow`/`BlockPoison` as
+  a "see-through decorative layer" the light calculation steps up through — three convergent,
+  independent citations in the same source tree, all consistent with a non-solid decorative
+  ground-cover plant.
+- **16 = Ladder**: `StructureBuilder::ladder(x,y,z,width,height)` stamps exactly this material
+  for every rung, with an alternating-shade pattern (`shade=(k%2)*0.1f+0.9f`) for the banded
+  rung look. Independently, `World.cpp`'s `touchWall` sets `CreatureFlagAtSpecialWall` (instead
+  of the ordinary wall flag) specifically when `block.type == BlockType_16` — i.e. touching a
+  ladder as a "wall" triggers special (climbing) handling, not ordinary collision.
+- **15, 21, 22 = confirmed dead code, not merely unobserved**: grepped across the *entire* 2019
+  release source tree (headers + all of `src/`), each of these three appears **only** in the
+  `BlockIds.h` enum declaration itself and nowhere else — never produced by any generator, never
+  consumed by any classifier/physics/render code. This is a meaningfully stronger claim than
+  "not found in our own zone surveys" (`matdebug025.h`'s prior "Synthetic... not found in
+  surveys" framing) — it means the real, shipped 2019 game never uses them either.
+
+**Caveat (matches this document's existing confirmed/cited discipline):** the enum *values*
+being identical between Omega and 2019 is already 0.2.5-native confirmed (the classifier decode
+above). The specific *semantic roles* for 12 and 16 (undergrowth plant / ladder) are cited from
+the 2019 release source only — nobody has yet independently found Omega's own equivalent of
+`Zone.cpp`'s dark-plant scatter loop or `StructureBuilder::ladder` in the live 0.2.5 binary to
+confirm Omega *uses* these two IDs the same way. Treat as a strongly-evidenced hypothesis, not
+a confirmed Omega-side fact, until that independent check is done.
 
 **Flag bits** (same classifier): `Destructible=1, Protected=2, PassableBarrier=4,
 NotTerrain=8, Bombable=16, Dungeon=32, Barrier=64, SpiritPassable=128`.
@@ -189,7 +225,13 @@ claimed as real) for every ID marked unverified above. Every entry's status badg
 1. **The mat-5 grass/rock contradiction** (§3b) is not resolved.
 2. **Foliage's exact byte-level colour constant** was not found by this session's byte scan —
    plausibly stored differently (split instructions, or computed) rather than wrong.
-3. **IDs 2, 7, 12-16, 18-19, 28-31** have no confirmed role at all.
+3. **IDs 2, 7, 12-16, 18-19, 28-31** (Namespace C) have no confirmed role at all — note this is
+   the *separate* Namespace C material-byte space; §2's Namespace B update above (12=Undergrowth,
+   16=Ladder) does not resolve this Namespace C gap, which remains fully open.
 4. **The water blue-tint rewrite** (`b = (b & 0xF9) \| 4`) is cited mechanism only, not
    independently re-verified against our canonical binary this session.
 5. **Namespace A/B/C cross-mapping** (if any) remains unestablished (see `docs/BIOMES.md` §1).
+6. **Namespace B IDs 12 and 16**: names and likely usage are now known from the 2019 release
+   source (§2 update, 2026-12-01), but Omega's *own* spawn-site code for either (an undergrowth-
+   plant scatter loop, a ladder-building routine) has not yet been independently located in the
+   live 0.2.5 binary — see §2's caveat.

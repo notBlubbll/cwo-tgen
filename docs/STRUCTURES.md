@@ -456,12 +456,24 @@ different, more precise unknown than "we haven't decompiled it yet" — and stil
 which exact fixture a given one of the 90 code paths places has not been traced further (that
 would mean reading `FUN_1800df240` and beyond). See §4a for what this viewer draws given this,
 and exactly how that is labelled.
-- **Fixture-slot provenance is still open**: both (separately known) mesh builders read
-  object-record ids from app-state fixture slots (`app+0x134, +0x138, +0x13c, +0x140, +0x3f4,
-  +0x718`, default fallback `app+0xc0`), but the function that *writes* those slots has not been
-  identified (candidate `FUN_1800a9d70`) — plausibly the zone-instance stream deserializer,
-  which would be consistent with creature spawns also being server-pushed onto a client-fixed
-  cell grid.
+- **Fixture-slot provenance (runtime app-state slots, `app+0x134` etc.) is still open** — see
+  below, this is a DIFFERENT question from the one just resolved.
+- **RESOLVED 2026-12-01: the WORLD-GENERATION fixture-placement writer is identified.** This is
+  a separate question from the runtime app-state slots above (that one remains open): during
+  the finalizer's room-discovery pass, `FUN_18023bfa0` rolls up to 0xff scattered candidate
+  positions per room, maps each roll through a threshold cascade into a fixture-type ID, checks
+  a per-type "already placed" bitmask, and calls `FUN_18023f690` — a plain switch dispatching
+  EVERY fixture-type ID (7 through 0x24) to its own DEDICATED placement function (12 of which
+  were previously completely undocumented). Checking the dispatch case values directly against
+  this doc's own 113-entry catalog (§1c, no offset) lines up exactly at a verifiable run: cases
+  0x14-0x18 land on catalog IDs 20-24 (SACK, FURNACE, ANVIL, SAW, WORKBENCH) — five consecutive
+  catalog entries sharing one placement function (`FUN_180249370`), matching the dispatch
+  table's own structure. One dedicated placer (`FUN_1802446c0`, fixture case 0xe) was read in
+  full: rolls up to 128 candidate positions, requires a full 2×2 clear block (ring-tag and
+  metric/type bytes clear), retries, stamps on success — the template every other dedicated
+  placer is presumed (not individually confirmed) to share, just with different footprint size
+  and retry bounds per fixture. Full detail, the dispatch table, and the corrected catalog-ID
+  mapping: `.opencode-findings/cwo-tgen-full-decode-2026-12-01.md`.
 
 ---
 
@@ -492,11 +504,23 @@ The full read of the terrain side closed the biggest gap. In `FUN_180114f70`
   all-lowground** cluster rule — the real reason sites sit in spaced basins.
 
 Consequence for the old "wall geometry lives in the terrain generator"
-hypothesis: partially CONFIRMED — the per-tile markers (`0xe`) and the POI
-route (`0xd` → `FUN_18022f2d0`) are decompiled; the remaining unknown is now
-sharper: `FUN_18022f2d0`'s interior (28KB, placement arithmetic + kind-choice
-chain + record writes via `FUN_1801b3ae0`) and `FUN_180237280` (ordinary tile
-filler, likely consuming classes 0xe/6/10 into real prop/vegetation voxels).
+hypothesis: CONFIRMED, and the gap this paragraph used to flag is now closed
+on the POI-placer side. **Update, 2026-12-01:** `FUN_18022f2d0`'s full
+3072-line interior — the placement-lattice derivation, the "winner-stamping"
+walk, and the final kind/variant decision logic this paragraph previously
+called unknown — has been read and decoded in full, and `FUN_1801b3ae0` (the
+"record writes" dependency this paragraph flagged) turns out to be a
+window-clamped local terrain-relaxation op centred on one cell (radius 14
+tiles for an averaging pass, then 24 tiles for the smoothing pass), not a
+full-grid pass. Both are fully specified, with file:line citations back to
+the decompile, in `.opencode-findings/cwo-tgen-poiplacer-spec.md` (integrated
+into §13 item 4 below). The remaining unknown narrows to `FUN_180237280`
+(ordinary tile filler) itself: its own body was not re-read line-by-line by
+any of the 2026-12-01 passes — only its call-site arguments into the
+now-decoded `FUN_18022f2d0` and `FUN_1801b3e10` (§13 items 4 and 8) were
+traced — so whether it "consum[es] classes 0xe/6/10 into real prop/vegetation
+voxels" as this paragraph originally speculated remains **not independently
+confirmed**.
 
 ---
 
@@ -709,7 +733,7 @@ viewer's minimap.
 
 ---
 
-## 12. The real building-kind voxel emitters (decoded 2026-11-30)
+## 12. The real building-kind voxel emitters (decoded 2026-11-30; corrected/expanded 2026-12-01)
 
 The structure CONTENTS question (doc tail item 4) is now settled for the geometry: the client
 generates the building voxels itself, offline, as part of the section generator.
@@ -717,23 +741,82 @@ generates the building voxels itself, offline, as part of the section generator.
 **Dispatch (verified):** the section generator FUN_1804d3ab0 (byte-pattern reanchored
 +0x18800 from 0.2.1's section-gen 0x4BB2B0, image base 0x180000000) runs a per-structure-cell
 switch in its second pass over 0x18-stride cell records (ushort LEVEL at +0, RGBA ushorts at
-+6, flag byte at +0x14: bit 0x20 solid, bit 0x40 water-shadow):
++6, flag byte at +0x14: bit 0x20 solid, bit 0x40 water-shadow, bit 0x80 a third, unnamed flag
+— independently confirmed at two separate call sites in two separate functions, see the
+cell-record correction note above and
+`.opencode-findings/cwo-tgen-builders36-spec.md` §5b/§5f):
 
 - cell type **7** -> FUN_180369460: the ellipse-shell building emitter (material 6 = BlockBuilding)
 - cell types **8/11** -> FUN_18036ae60; **9** -> FUN_18036c220; **10** -> skipped
 - the earlier vegetation pass handles kinds 1/3/4/5/6 (the tree emitters scenery025.js already ports)
 
+**Shared existing-voxel probe + writer gate (all 3 builders, byte-identical — confirmed by
+direct text comparison, builders36 spec §1b):** before writing or skipping a candidate voxel,
+all three run the same chunk-bounds test, the same modulo-indexed area-row-table lookup
+(`areaCtx+0xb0/+0xb8`, stride `0x90d20`), and the same material-sentinel test — material `0`
+or `0x14`(20) below y=501(`0x1f5`) is "fillable", anything else is "occupied, don't fill".
+Hitting an occupied material-`1` cell makes FUN_180369460's downward column walk **`break`**
+entirely, while FUN_18036ae60/FUN_18036c220 only **skip** that one voxel and keep walking — a
+genuine, citable behavioural difference between the organic shell and the two "banded"
+builders. Every accepted voxel is written through the dense per-subchunk store using the
+bit-packed index **`(y&0x1f)<<10 | (z&0x1f)<<5 | (x&0x1f) | subchunkIdx<<15`** — this corrects
+this section's previous `(y&31)<<10|(x&31)<<5|(z&31)` form (X and Z swapped), which had the
+X/Z axis roles merely assumed; this pass pins them down directly from the source
+(`FUN_180369460.condensed.c:518-529`), confirming the formula matches
+`cwo-tgen-structure-pipeline-complete.md:182-183`'s shape exactly, now with axis roles proven
+rather than guessed.
+
 **Shell mechanics (FUN_180369460):** world-space x/z walk bounded by the cell's center and
-extents; FOUR inline copies of the proven simplex core FUN_1800e2850 (our noise70, 529/529)
-at exact scaled inputs noise70(x*0.07, z*0.05+12333), noise70(z*0.07, x*0.05+3984)x5.0,
-noise70(x*0.025+4394, z*0.025+8974) (DAT_180501b78/b68/b88/b70/b5271f8/527200/5271d0/
-527208/527210, all runtime-verified bytes in tests/emitter-constants-runtime.json);
-displaced top = floor(noise x 10 (DAT_1804fe550)) + cell LEVEL + band bits (0.25/0.75 edges
+extents; **FIVE** inline copies of the proven simplex core FUN_1800e2850 (our noise70,
+529/529) at exact scaled inputs — three per `(x,z)` column: noise70(x*0.07, z*0.05+12333)
+[NA], noise70(z*0.07, x*0.05+3984)x5.0 [NB], noise70(x*0.025+4394, z*0.025+8974) [NC] — and
+two more sampled per-`y` inside the downward walk itself: noise70(x*0.05+**4374**,
+y*0.05+9898) [ND1] and noise70(z*0.05, y*0.05+2337) [ND2] (DAT_180501b78/b68/b88/b70/
+b5271f8/527200/**5271d0=4374.0**/527208/527210, all runtime-verified bytes in
+tests/emitter-constants-runtime.json). **Correction:** `DAT_1805271d0` is confirmed `4374.0`
+(ND1's own coordinate offset), not the `3984` a different, earlier finding doc had guessed —
+that guess conflated it with NB's own, numerically distinct `3984` offset (`DAT_180501b88`);
+the two are different constants feeding different noise calls
+(builders36 spec §2.3/§2.5). The previous count of "FOUR" noise copies above is also
+corrected to **FIVE** (ND1/ND2 were not previously listed here at all). Displaced top =
+floor(noise x 10 (DAT_1804fe550)) + cell LEVEL + band bits (0.25/0.75 edges
 DAT_1804fe530/fe5a0); ellipse gate fz^2 + fx^2 <= 1.0 (DAT_1804fb290); shell voxels colored
 by the shared RGBA coder FUN_1800e1d90 (fully ported 1:1 in
-web/js/building-emitters-025.js) then saturated min(255, c*0.5); interiors material 3;
-every voxel written through the chunk-lock buffer using address form
-((y&31)<<10)|((x&31)<<5)|(z&31) | chunkIdx<<15 — the same u32-per-voxel store the capture reads.
+web/js/building-emitters-025.js) then saturated min(255, c*0.5); interiors material 3.
+
+**Band mechanics (FUN_18036ae60, kind 8/11) and capped-fill mechanics (FUN_18036c220, kind
+9) — newly decoded this pass; not previously documented in this section:** both share a
+prologue absent from kind 7 (a warp-pair noise sample -> `FUN_18036d650`'s "water avg" box
+filter -> `FUN_18036bdd0`'s ambient/base-colour populator, all out of scope) and both walk a
+**fixed** vertical range anchored on `baseY`/`roofLevel` rather than kind 7's noise-displaced
+top. Critically, **neither has an inline shape/ellipse test of its own** — confirmed by an
+exhaustive scan of both decompiles for any sum-of-squares comparison, finding none —
+**the entire horizontal footprint shape is delegated to an opaque external predicate**:
+`FUN_1803686c0` for kind 8/11, `FUN_180368d60` for kind 9, neither with a decompile anywhere
+in the corpus. This means this file set cannot determine kind 8/11's or kind 9's true
+silhouette (box? cylinder? something else?) — called out by the spec itself as "the single
+biggest structural finding of this pass". Kind 8/11 is a **symmetric fixed band**
+(`baseY∓2·heightHalf`, `4·heightHalf+1` candidate voxels per column, colour height-blended
+from an ambient tone toward the per-voxel noise-lit colour, fading in across the band). Kind
+9 fills **upward from a slope-derived start height to a fixed roof level**
+(`roofLevel+2·heightHalf`), over a footprint padded by a flat **±5 cells** on every side — a
+trait unique to kind 9 among the three builders (the other two use the exact `±width`/`±depth`
+box), reason (eave/overhang allowance?) not determinable from this file set. Both are fully
+specified in prose and ported to complete, self-contained JS in the spec (§3.5, §4.5), modulo
+the two opaque shape predicates.
+
+**Shared box-filter sampler family:** `FUN_18036d260`, `FUN_18036d650`, `FUN_18036d980`,
+`FUN_1804e4ad0`, `FUN_1804e5010` are **one ~110-line box-filter kernel duplicated five times
+by the compiler** (confirmed by direct line-by-line text comparison of all five decompiles),
+each specialised to average/gate one different cell field: a multi-channel aggregate
+(`FUN_18036d260`); a raw byte @+0xc "water avg" (`FUN_18036d650`); a conditional
+type(@+0x12)/flag(@+0x13)-match ratio (`FUN_18036d980`); a raw ushort @+0x0 "value avg"
+(`FUN_1804e4ad0`); a bit @+0x14 "solid fraction" (`FUN_1804e5010`). Only `FUN_18036d260` is
+called by all 3 builders; `FUN_18036d650` is called by 2 of 3 (for its "water avg" prologue
+role); the other three are called only by the separate vegetation pass, not by any of the 3
+builders in this cluster. Several of the kernel's own footprint-weighting constants
+(`DAT_1804fe4e4`, `DAT_180501d28`, `DAT_1804fede4`, `DAT_180501d20`) remain numerically
+**UNCERTAIN** — not present in the runtime-verified constant set this pass or any prior one.
 
 **Ground truth:** the whole offline output was extracted by literally RUNNING the 0.2.5 DLL's
 own section generation (tests/voxel_columns025.py -> tests/village-buildings-voxels.json):
@@ -744,10 +827,15 @@ verbatim (web/js/village-voxels.bin.js).
 **Port status (honest):** web/js/building-emitters-025.js implements FUN_180369460's walk,
 the FUN_1800e1d90 color coder (1:1 from its complete decompile), FUN_1802693b0/FUN_180268700
 (state machine + extent picker) and the FUN_1804e5010 solid sampler. Verified: materials,
-address form, saturation, span scale (~52-70, matching the capture). Flagged UNCERTAIN
-inline: the exact four-sample composition order into the gate terms (modeled, labeled) and
-DAT_1804fe4e4xDAT_180501d28 (sampler weight, not yet extracted). The captured store remains
-the authoritative geometry; the procedural port is the mechanics reconstruction.
+address form (now corrected, see above), saturation, span scale (~52-70, matching the
+capture). Flagged UNCERTAIN inline: the exact four-sample composition order into the gate
+terms (modeled, labeled) and DAT_1804fe4e4xDAT_180501d28 (sampler weight, not yet extracted).
+**Not yet ported at all: FUN_18036ae60 (kind 8/11) and FUN_18036c220 (kind 9)** — both are now
+fully specified in prose and as a complete, self-contained JS port in
+`.opencode-findings/cwo-tgen-builders36-spec.md` §3.5/§4.5 (gated behind the two opaque
+external shape predicates noted above), but that port has not yet been merged into
+`web/js/building-emitters-025.js` itself. The captured store remains the authoritative
+geometry; the procedural port is the mechanics reconstruction.
 
 ---
 
@@ -756,18 +844,96 @@ the authoritative geometry; the procedural port is the mechanics reconstruction.
 Full spec with line citations: .opencode-findings/cwo-tgen-structure-pipeline-complete.md.
 Every structure is decided in a TWELVE-STAGE plan-then-emit pipeline, all offline:
 
-1. **Orchestrator** FUN_1804d3ab0 (section generator, = 0.2.1's 0x4BB2B0 +0x18800):
-   per-area caches stride 0xc060 (dual 64x64 cell/column records), lookup table
-   0x180c00 keyed by the 64-bit hash (x^-0xae502812aa7333)(x^-0x3b314601e57a13ad)>>0x21.
+1. **Orchestrator** FUN_1804d3ab0 (section generator; "= 0.2.1's 0x4BB2B0 +0x18800" remains
+   an inherited byte-pattern-reanchoring claim from a prior pass — **no caller for this
+   function exists anywhere in the current decompile corpus**, confirmed by an exhaustive
+   grep this session, so that cross-build correlation is still the only *external*
+   corroboration of its top-level role; every claim below instead rests on exhaustive
+   *internal* evidence from a full 3998-line read,
+   `.opencode-findings/cwo-tgen-orchestrator-spec.md`). Two key arguments: a World object
+   (`param_1`: live/cancelled flag, atomic in-flight/content counters, 7+ parallel
+   per-block-column terrain-property arrays, a `0x90d20`-byte-stride wrapped 2D Zone array)
+   and a **shared, concurrent, LRU-capped cache of per-sector footprint/POI records**
+   (`param_2`, confirmed `0xc060` bytes/slot, matching this item's existing stride claim),
+   keyed by a 2-round 64-bit multiplicative hash (`x*-0xae502812aa7333` then
+   `(x>>0x21^x)*-0x3b314601e57a13ad` then `x>>0x21^x`) into a 64-slot open-addressed bucket
+   table at ushort-offset 0x180c00, LRU-evicted past a 32-slot soft cap. **Architecturally
+   decisive finding: the orchestrator itself never decides POI placement** — Phase A only
+   ensures a 6×6-sector neighborhood is present in this cache, lazily invoking the
+   already-known sector dispatcher `FUN_18022f120` (item 2) on a cache miss; everything the
+   orchestrator later reads is data that dispatcher (via items 4/5) already produced. Per
+   chunk, in order: acquire/create this chunk's own Zone slot under an exclusive lock held
+   to the end of the call (Phase B); fill a validated, bordered 34×34 heightmap with full
+   NaN/Inf/overflow checks (Phase C); fill every column of the 32×32 chunk top-down from
+   slope/moisture/noise-blended material, including a sea-level water pass (Phase D); wipe
+   and re-populate 7 per-chunk auxiliary tables for idempotent regeneration (Phase D.5);
+   re-walk the same 6×6-sector neighborhood at 16-block granularity to dispatch the 3
+   large-landmark builders (item 12) by footprint-marker byte {7, 9, {8,10,11}} plus ~20 more
+   decoration/scenery codes, then 9 fixed finishing passes (Phase F); scatter up to 30 small
+   "detail" objects per column across the full 32×32 grid from a per-chunk deterministic hash
+   stream seeded from `(chunk_x,chunk_y)`, **plus exactly one genuine libc `rand()` call**
+   (picking between two minor type-code variants), capped at 8192 detail / 128 marker records
+   per chunk (Phase H); commit, bump bookkeeping counters, release held cache references
+   (Phase I). Any cancellation encountered at any point jumps straight to one shared finalize
+   epilogue and schedules a retry ~1000 ticks later rather than silently dropping the chunk
+   (Phase J). ~45 of its ~72 direct callees still have no standalone decompile anywhere in the
+   corpus (full list in the spec's §7, item 4); the roles given for those above are
+   argument-shape inferences, not reads.
 2. **Tile dispatcher** FUN_18022f120: zero-inits TWO 64x64 cell planes (init dword
    0x10000f600007f7f, flag 0x400), evaluates proven macro tile FUN_180114f70, then
    routes: flag=1 or record type 0xd -> POI placer + finalizer; default -> ordinary filler.
 3. **Biome region** FUN_1802012e0 (368-byte context; head only decoded).
-4. **POI placer** FUN_18022f2d0: candidate lattice %0x3c(60)/%0x38(56)+4 with nine halo
-   salts (0xf935f0a2, 0x52e81374, 0xe2df88f1, 0x3c91abc3, 0xf8c5853, 0x693e7b25,
-   0xd1610573, 0x2b132845, 0x210adbd1, 0x7abcfea3); relaxation FUN_1801b3ae0 at five
-   cells; 8-neighbor squared-distance yield tests (salts 0x599e952f/0x43af8784);
-   4-lane shape-bitvector from DAT_1805131f0..fc.
+4. **POI placer** FUN_18022f2d0 (3072 decompiled lines, read in full 2026-12-01 —
+   `.opencode-findings/cwo-tgen-poiplacer-spec.md`): candidate lattice %0x3c(60)/%0x38(56)+4
+   with **ten** halo salts (0xf935f0a2, 0x52e81374, 0xe2df88f1, 0x3c91abc3, 0xf8c5853,
+   0x693e7b25, 0xd1610573, 0x2b132845, 0x210adbd1, 0x7abcfea3 — corrected from "nine" above,
+   there are ten); relaxation FUN_1801b3ae0 at five cells (now itself fully decoded: a
+   window-clamped local smoothing op centred on one cell, radius 14 tiles then 24 tiles, NOT
+   a full-grid pass — see item 10); 8-neighbor squared-distance yield tests (salts
+   0x599e952f/0x43af8784); 4-lane shape-bitvector from DAT_1805131f0..fc. **The
+   "winner-stamping" decision walk this doc previously left unresolved is now decoded in
+   full:** a single shared PRNG counter, seeded once per area from `hash(px,pz,0xc4dffe0a)`,
+   is drawn against cell-by-cell over the whole 4096-cell scan, using two hash families — the
+   already-documented "mix3" form (`(x>>13^x)*0x4bf19f61; >>16^x`) and a distinct
+   golden-ratio "mixGR" family (`(x>>16^x^0x3d)*9; (x>>4^x)*0x27d4eb2d; x>>15^x` — note the
+   final shift is 15, not 16, and the second multiplier ends `...2d` not `...2f`). Every cell
+   gets a rare ~2.00% "basin" roll (kind ∈ {1,3,4,5,6}, chosen by a nested cascade over 4
+   packed blend-byte thresholds plus up to 3 extra noise samples); interior cells that miss
+   the rare roll AND pass a validity gate (LEVEL above 500, or 512 under one area-wide flag;
+   shape byte `+0x13` ∈ {1,4}; not already assigned) additionally get a regular lottery at
+   1-in-100 or 1-in-400 (or 1-in-20 when an external "density" sampler exceeds 0.25),
+   producing the common building kinds {7,8,9,11} via a 4-way round-robin on the draw
+   counter, each with its own position-hashed variant range. The ~0.85-unit exclusion radius
+   around each of the five Phase-0 "halo" candidates (shape byte forced to `2` = occupied,
+   the same byte the wall-layout resolver later tests/promotes — see item 8 and the canonical
+   cell-record note below) is the actual spacing/overlap-avoidance rule; the halo candidates
+   themselves only pre-flatten terrain via `FUN_1801b3ae0`, they do not force a building.
+   **Tension flagged above now resolved (2026-12-01, same-day follow-up):** the apparent
+   discrepancy was purely about where the evidence lived, not a factual conflict. The POI-spec
+   pass's "no decompile anywhere in the corpus" for `FUN_1802394a0`/`FUN_180239f70` was accurate
+   at the time (an earlier pass's real decompile of both had gone only to a since-cleaned-up
+   temp log, never persisted) — both have now been independently re-decompiled fresh and saved
+   permanently (`re/tgen-decompile/fn/FUN_1802394a0.condensed.c`,
+   `re/tgen-decompile/fn/FUN_180239f70.condensed.c`), confirming they genuinely do inline the
+   full skew/corner-falloff simplex-noise math (same thread-local lazy-init block, same
+   `DAT_1804ff130`/`DAT_1804ff140` skew constants as the proven `FUN_1800e2850` core, no call to
+   it anywhere in either body) — fully compatible with, not contradicting, their role here as
+   "density"/"feature scalar" samplers: both are weighted-noise accumulators over a 3x3
+   neighbourhood, classed per-cell-type (`cVar1`/`param_1[...+4]` byte) into separate running
+   sums, then `powf`-reshaped and ratio-combined into the single float/word the POI placer
+   thresholds against. Their exact per-term formula is not yet transcribed into the JS port
+   (still open), but "no decompile exists" is no longer true for either. **One correction found
+   in the process:** the original "`FUN_1802394a0`/`FUN_180239f70`/`FUN_180201fe0` all inline
+   the proven simplex-noise core... rather than calling it as a subroutine" claim (below) is
+   WRONG for `FUN_180201fe0` specifically — its fresh re-decompile
+   (`re/tgen-decompile/fn/FUN_180201fe0.condensed.c`) shows it calls `FUN_1800e2850` directly,
+   twice, as an ordinary subroutine (once per output axis, each result scaled by
+   `DAT_1804fcad8` and added to a base coordinate) — it does not inline anything. Only the other
+    two genuinely inline the math.
+    **Separately, still unresolved:** Phase 5's independent small-feature roll (1-in-{9,5,3}
+    depending on local terrain roughness, kind=11, variant range 6-10) has an **uncertain**
+    relationship to the regular lottery's own, differently-rolled kind-11 case — not
+    established whether these are one mechanism rendered twice or two genuinely distinct ones.
 5. **Ordinary filler** FUN_180237280: sizer FUN_18024f9b0, then FARM-FIELD STRIPS -
    variant 5 rows at +0xc0..+0x2c0 step 0x40: record +0x1b=5, +0x1c=level, kind-7/8/9
    cells cleared. Villages carry real field strips as type-5 cells.
@@ -777,12 +943,70 @@ Every structure is decided in a TWELVE-STAGE plan-then-emit pipeline, all offlin
    with percentile thresholds (0x2c/0x4f/0x5c; 0x27/0x47/0x57; 0x1d/0x2c/0x4b/0x5d).
 7. **Footprint stamper** FUN_18025a040: two quadrants via FUN_18025a810 + FUN_180268700,
    flags +0x16/+0x17 |= 1<<lane, occupancy u16 +0xa &= ~(0xf<<(quad<<2)) per quadrant.
-8. **Wall-layout resolver** FUN_1801b3e10 (monolithic inline, NO calls): dimension table
-   DAT_1805104b0/aux DAT_1805104f0 (9 entries), room sizes k*5+1 (THE 5-VOXEL MODULE),
-   orientation 0-3 mirror ladders (+1/+6/+8/+0xb/+0xd/+0x10/+0x12/+0x13 offsets, axes
-   swapped per orientation, difference-vs-raw flips by hash bits), height guards
-   0x1f9/0x1fa; in-place writes: +0x1a &= 0xe0, level u16 assigned, types cleared,
-   u16 +0x13 = 2 = THE WALL-RING TAG that every later consumer tests as (& 0xfe)==2.
+8. **Wall-layout resolver** FUN_1801b3e10 (CONFIRMED 27,156 raw bytes via fresh Ghidra
+   call-graph walk, 0 real callees — genuinely monolithic/inline, 4328 decompiled-C lines,
+   82 label/switch/return sites — corrected from "81" by an exhaustive `rg` label count in
+   the newest pass; its `.condensed.c` is 155,891 TEXT bytes, which is Ghidra's C-source
+   expansion of the SAME 27KB function, not a separate bigger one — the two figures quoted
+   in earlier passes of this doc were never in conflict, just different units).
+   **EXHAUSTIVELY RE-SPECIFIED 2026-12-01** (`.opencode-findings/cwo-tgen-wallapplier-spec.md`
+   — this closes the gap earlier passes of this doc called "structurally characterized, not
+   exhaustively read"): orientation is a 2-bit hash (`&3`) of `hashA(x,z,0x2f72b049) +
+   hashA(x,z,0)` run through `hash9`; dimension table lookup is
+   `hashA(style*0x3f5+x, z, 0x9edcbf47) % 9` into the **9-entry `CORNER_TABLE`**, now read
+   byte-exact directly off the binary (PE dump, build c5c08b24, RVA `0x5104f0`):
+   `(0,0),(0,1),(0,2),(0,3),(1,0),(1,3),(2,0),(3,0),(3,1)`, each entry scaled ×5 (confirming
+   "THE 5-VOXEL MODULE"). Both hash primitives used throughout are now confirmed, byte-for-
+   byte, to be the SAME two hash families the POI placer uses (item 4) — `hashA` is "mix3"
+   (`t=a*0x165667b1+b*0x27d4eb2f+salt; h=(t>>13^t)*0x4bf19f61; (h>>16)^h`) and `hash9` is
+   "mixGR" (`(t>>16^t^0x3d)*9; (h>>4^h)*0x27d4eb2d; (h>>15)^h`) — a genuine cross-function
+   constant reuse, independently cross-checked in both specs, not a coincidence. Orientation
+   0-3 assigns which axis gets which size and which corner is the anchor (verified at lines
+   190-206); a hash-bit parity test flips mirrored vs. raw coordinates per axis (lines
+   210-218). The **secondary** corner (gate/doorway site) is then adaptively re-picked out of
+   the same 9-entry table — not merely "falls back through smaller/alternate corner offsets"
+   as previously summarized, but a genuine probing decision DAG keyed on 4 rotated
+   neighbour-occupancy checks against the record's own LEVEL field (`+6` u16) at thresholds
+   0x1f9(509)/0x1fa(510) — whenever the hash-default choice (`CORNER_TABLE[(idx+1)%9]`) would
+   collide with already-occupied ground, i.e. overlap avoidance by probing outward, not by
+   backtracking the whole footprint; this part of the algorithm (Phases A-C below) was
+   additionally **mechanically brace-traced AND smoke-tested** (262,500 synthetic parameter
+   combinations, 0 crashes, all 9 table entries observed as the resolved secondary corner).
+   After corner resolution: a floor-flatten pass raises (never lowers) a ~20×20 pad to LEVEL
+   `0x1fa` (Phase B); a 22×22 ownership-claim stamp marks `+0x1b=1`/`+0x1c=param_5` (Phase C,
+   confirmed as before); then a 4×4 lattice on the same 5-unit pitch resolves, per lattice
+   point (Phase D/E): the **secondary** corner → a gate/doorway opening, the **primary**
+   corner → a tower/corner-post (hashed neighbour-height-averaged post height, several
+   "merlon"/crenellation variants, an optional chamfer/alcove notch), everything else → a
+   plain wall post. The in-place writes at a claimed wall cell (RE-VERIFIED, correcting this
+   doc's earlier offset claim) are `+0x12/+0x18/+0x10/+0xe` cleared to 0 immediately followed
+   by `+0x13 (u16, low byte) = 2` = THE WALL-RING TAG that every later consumer tests as
+   `(& 0xfe)==2` — NOT `+0x1a &= 0xe0` as an earlier pass of this doc stated (no `+0x1a` write
+   of that form was found; this was a transcription error, now corrected). **New, more
+   precise field-write detail beyond this doc's prior summary:** the SAME u16 store's HIGH
+   byte, `+0x15`, carries a structure **part code** this doc had not previously captured:
+   `0x1b`(27)=gate/doorway, `1`=chamfer alcove, `3/4/7/8/9/0xb/0xc/0xd`=tower/merlon variants,
+   `5`=merlon sub-marker, `6`=plain-post default. Other confirmed write clusters: `+0x1b/+0x1c
+   = 1/param_5` (stamped-type/level-stamp), `+0x14/+0xe/+0x15` (building-kind + probe-byte
+   variants further in the function). Beyond the wall posts themselves: a battlement strip
+   (Phase F) stamps an alternating merlon/parapet pattern along one edge, driven by lattice
+   periodicity rather than a single boolean flag (UNCERTAIN whether 0.2.5 reuses any Tier-A
+   "hasBattlements" salt — none of this function's own salts match a Tier-A salt verbatim);
+   an auto-tile "heal concave corners" scan (Phase G) fills any 1-cell gap in the finished
+   wall run; and a final pass (Phase H) duplicates the wall ring's height data across the
+   64-wide zone's toroidal wrap boundary (so a structure straddling the zone seam still
+   renders correctly from both sides) plus a position-hashed decoration-compatibility flag
+   sweep, before one last re-level/decoration-clear pass. **Verification scope, stated
+   plainly by the spec, not glossed over here:** Phases A-C (corner resolution, floor
+   flatten, ownership stamp) are mechanically brace-traced AND smoke-tested to a high-
+   confidence standard; the gate-vs-tower decision at each of the 16 lattice points is
+   reproduced exactly; the primary-corner/tower branch, the edge-paint sweep, the 4-way
+   chamfer carve (reconstructed from raw AVX2 intrinsics at **moderate**, not high,
+   confidence), and the battlement/heal/cross-seam phases are specified exhaustively in
+   prose with every constant and field write cited to an exact decompile line, but were
+   **not** reduced to runnable code in this pass. Full line-by-line coverage of all 82
+   branches is NOT claimed; the algorithm shape and every field-write pattern found so far
+   are real, cited decompile lines, not inference.
 9. **Path strokes + corridors** FUN_180254500: realm-salted stroke state 0x988f0ba4,
    door keeper FUN_180116e60 gate, plane-B endpoint scan (stride 0x18/0x600), edge
    records max 32 (dir u16 0xff/1/0xff00/0x100, position-weighted salts 0x4409f398/
@@ -793,18 +1017,177 @@ Every structure is decided in a TWELVE-STAGE plan-then-emit pipeline, all offlin
 11. **Finalizer** FUN_180236130: interior resets, type-7 erosion ladder across both
     planes, ground-mark +0x13=4 for empty cells (level < 0x1fe), ROOM DISCOVERY flood
     fill (bitmap 4096) with probes FUN_18023a9d0.
-12. **Emitters** (documented in section 12): kind 7/8/9/11 building shells via the four
-    FUN_1800e2850 noise copies + ellipse gates + FUN_1800e1d90 color coder + FUN_1801143a0
-    store writer; vegetation pass (kinds 1/3/4/5/6) with density probe FUN_1804e9240
-    (near-255 check), radii r*2+3, identical lock-buffer plumbing.
+12. **Emitters** (documented in section 12): kind 7/8/9/11 building shells via
+    FUN_1800e2850 noise copies (five for the kind-7 shell builder alone — corrected from
+    "four", see §12) + ellipse gates (kind 7 only; kinds 8/11 and 9 delegate their entire
+    shape test to the opaque externals FUN_1803686c0/FUN_180368d60, §12) + FUN_1800e1d90
+    color coder + FUN_1801143a0 store writer; vegetation pass (kinds 1/3/4/5/6) with density
+    probe FUN_1804e9240 (near-255 check), radii r*2+3, identical lock-buffer plumbing.
 
 **Cell record (0x18 stride, canonical map):** +0 u32 value | +6 u16 level | +8/+9 u8 plane
 markers | +0xa u16 quadrant-occupancy nibbles | +0xc/+0xd corridor tag | +0xe/+0xf probes |
 +0x10 u16 POI kind | +0x12 u8 type (1 room, 2 shaped, 4 door, 5 field, 7/8/9 building,
-0xa probe) | +0x13 u8 flags (0x20 solid, 0x40 water-shadow, 1/2/4/8 wall directions) |
-+0x14 u8 building kind | +0x16/+0x17 occupancy-or | +0x1b stamped type | +0x1c level-stamp |
-+0x1d ring bits (2 wall-ring, 4 doorway).
+0xa probe) | +0x13 u8 Kind byte, `2`/`3` = wall-ring tag (tested `(byte&0xfe)==2`) | +0x14 u8
+building kind | +0x16/+0x17 occupancy-or | +0x1b stamped type | +0x1c level-stamp | +0x1d
+ring bits (2 wall-ring, 4 doorway).
 
-**Still not decoded (explicit):** FUN_1802012e0 lane details, FUN_18025a810 (49KB) and
-FUN_1802507a0 (28KB) bodies, FUN_18024f9b0 sizer, FUN_18023a9d0/FUN_1804e9240 probe
-formulas, FUN_18022f2d0 winner-stamping walk after L389.
+**Correction, 2026-12-01:** the `+0x13` entry above was previously written "u8 flags (0x20
+solid, 0x40 water-shadow, 1/2/4/8 wall directions)" — this conflated two unrelated fields and
+is wrong on both counts. The wall-layout resolver's own field table (item 8;
+`.opencode-findings/cwo-tgen-wallapplier-spec.md` §3 OUTPUT STRUCT) confirms `+0x13` is a
+single Kind byte whose value `2` IS the wall-ring tag, nothing more — consistent with the POI
+placer's own Phase-4 blend loop (item 4), which writes this same byte to `1`/`4` as its
+"clear/default" state and to `2` specifically for cells within the ~0.85-unit halo-candidate
+exclusion radius: the SAME byte, the SAME "2 = occupied" value, read by two different
+functions at two different pipeline stages — a consistent single state machine across both,
+not a coincidence. Separately, the `0x20`-solid/`0x40`-water-shadow bits are real, but live at
+**`+0x14`, not `+0x13`** — independently confirmed at two separate call sites in two separate
+functions (`FUN_18036d260` and `FUN_1804e5010`,
+`.opencode-findings/cwo-tgen-builders36-spec.md` §5b/§5f), plus a third, unnamed bit `0x80`.
+This now creates an apparent overlap with `+0x14`'s other confirmed role as the POI placer's
+own "building kind" byte (item 4; `.opencode-findings/cwo-tgen-poiplacer-spec.md` §2.2) —
+whether this is one genuinely overloaded byte, or two functions reading their own different
+*views* of the shared record (the builder cluster's `cellWindow` may be a local scratch copy
+rather than the same global per-area array — flagged as its own UNCERTAIN item in the
+builders36 spec, §5a/UNRESOLVED #7), is **not resolved by any of the four specs**, so both
+findings are kept here side by side rather than one being silently dropped. The "1/2/4/8 wall
+directions" half of the old `+0x13` claim is likewise not supported by either spec that
+directly addresses this offset; it most likely belongs to the already-separately-documented
+"wall-CONNECTIVITY mask bits 1/2/4/8 at +3" from item 6 above, and has been dropped from this
+line as unsupported rather than carried forward unverified.
+
+**RESOLVED 2026-12-01** (full detail + citations in
+`.opencode-findings/cwo-tgen-call-graph-closure-2026-12-01.md`):
+- **FUN_1802012e0** had no further lane details to find — the whole 338-byte function is just a
+  zero-init plus 9 calls to the already-proven `FUN_180114f70` for the 3x3 neighborhood.
+- **FUN_18025a810**: confirmed 10,930 raw bytes (NOT 49KB — that was its decompiled-text size).
+  Its apparent "indirect calls" are Ghidra mis-rendering internal jump-table switch labels (every
+  target lands inside this same function); it has exactly one real callee, `FUN_180268960`. Real
+  job: per-shape-ID x per-orientation perimeter-cell stamper reusing `FUN_18025a040`'s own
+  occupancy-field writes.
+- **FUN_1802507a0**: confirmed 4138 raw bytes (NOT 28KB text size); its 3 real callees
+  (`FUN_180259250`/`FUN_18025a040`/`thunk_FUN_1804f04a0`) were already known elsewhere in this
+  doc. Wraps a clearance/minimum-sum scan around the tile-context machinery.
+- **FUN_18024f9b0** sizer: fully decoded (1574 bytes) — rolls a candidate origin position,
+  21x21 clear-space scan (every neighbor LEVEL >= 0x1fd), checkerboard-gated variant roll.
+- **FUN_1804e9240** density formula: fully decoded (567 bytes) — 2% large-feature / 2%
+  small-cluster / 96% nothing, gated by cell-type eligibility.
+- **FUN_18023a9d0** probe: mostly decoded (1590 bytes) — not a generic visited-marker, it's a
+  doorway-position optimizer minimizing deviation from boundary scans (`FUN_18023edb0`, still
+  unread) and a weighted midpoint.
+- **29 entirely new, previously-undocumented functions** were found by walking the real call
+  graph outward from `FUN_18022f2d0` and `FUN_180236130`. The graph converges at CRT leaves
+  (`powf`, `_hypotf`, `memcpy`, `memset`) and one shared, fully-decoded primitive,
+  `FUN_18024a530` — a "is this 3x3 cell neighborhood entirely clear" room-placement validator
+  called from 4+ of the new functions — confirming the cluster is room/geometry support
+  infrastructure for the finalizer and the POI placer's winner-stamping walk.
+
+**RESOLVED 2026-12-01 (second pass):** `FUN_1802390b0` (a weighted terrain blend over the 9-slot
+3x3 neighbourhood with a feature-density height bump, `powf`-reshaped — independently and more
+exhaustively re-derived as `sampleFeatureField` in `cwo-tgen-poiplacer-spec.md` §2.3, which
+matches this description in spirit), `FUN_1802394a0`/`FUN_180239f70` (genuinely inline the
+proven simplex-noise core directly rather than calling it — **re-confirmed 2026-12-01 same-day
+follow-up** via a fresh decompile now persisted at `re/tgen-decompile/fn/FUN_1802394a0.condensed.c`
+and `re/tgen-decompile/fn/FUN_180239f70.condensed.c`, see item 3's note above for the full
+resolution of an apparent gap between passes), `FUN_18023edb0` (finds the nearest wall-ring cell
+in a 7-wide scan band — the exact dependency `FUN_18023a9d0`'s door optimizer needed),
+`FUN_180268960` (the one real callee of `FUN_18025a810` — rolls a random extent via the same
+golden-ratio hash `FUN_18025a040` uses and marks cells the same way), and the fixture-slot writer
+(`FUN_18023bfa0` + its dispatch table `FUN_18023f690`, see above). **Correction (2026-12-01
+same-day follow-up):** `FUN_180201fe0` does **not** belong in the "inlines the noise core"
+group above — its own fresh re-decompile (`re/tgen-decompile/fn/FUN_180201fe0.condensed.c`)
+shows it calls `FUN_1800e2850` directly, twice, as an ordinary subroutine; it remains accurate
+to call it "a clean 2D position-warp sampler" (two output doubles, each `baseCoord +
+noise(...) * DAT_1804fcad8`), just not an inliner.
+
+Two parallel, symmetric flood fills are now confirmed: room-discovery (`FUN_18023b2b0`,
+over type==1 cells) and corridor-discovery
+(`FUN_18023b790`, over probe-kind 0xa cells, computing a hash-rolled shape variant and smoothing
+budget per connected component). `FUN_180255be0` (13,921 bytes — much bigger than its earlier
+"validity helper" label suggested) was decompiled AND its exact formula fully derived and
+VERIFIED bit-exact against the real DLL (100% match, 20,480/20,480 real `fn(x,z,records)` calls
+across 5 independent map regions — see
+`.opencode-findings/cwo-tgen-fun180255be0-and-fixture-survey-2026-12-01.md`):
+
+```
+FUN_180255be0(x, z, records):       # toroidal 22x22 footprint gate, anchored (x-1..x+20, z-1..z+20)
+    maxLevel = 0; minLevel = 100000; typeSum = 0
+    for dz in -1..20:               # 22 rows
+        zz = (z + dz) & 63
+        for dx in -1..20:           # 22 cols
+            xx = (x + dx) & 63
+            rec = records[zz*64 + xx]
+            maxLevel = max(maxLevel, rec.level)   # u16 @ +6
+            minLevel = min(minLevel, rec.level)
+            typeSum += rec.type                   # u8 @ +0x12
+    return (maxLevel - minLevel < 0x29) and (typeSum < 0x974)   # flat (<41) AND low-obstruction (<2420 over 484 cells)
+```
+
+This is a flatness + obstruction-budget gate over a 484-cell window offset forward from the
+anchor (not centered) — consistent with testing footprint space for a large structure placed
+with its origin corner at `(x,z)` extending toward `+x`/`+z`.
+
+**The 12 individual fixture-type placement functions were all individually decompiled and read**
+(plus 2 more previously only spot-checked: `FUN_180243760`, `FUN_180249370`) — full per-function
+notes in the findings file above. All 14 share the same hash family
+(`x*0x165667b1 + z*0x27d4eb2f + salt`, mix `(s>>13^s)*0x4bf19f61; (s>>16^s)`), the same
+occupied-flag check (`+0x1b == 0`), the same forbidden-ring-tag mask check (`+0xd` against
+bitmask `0x3ec`, i.e. the already-documented ring-bits field), the same type-must-be-clear check
+(`+0x12 == 0`), and — independently confirming the dispatch table's catalog-ID mapping — every
+one of them stamps its own dispatch-case ID into `+0x1b` as the final write. BUT the original
+one-example inference ("they all follow `FUN_1802446c0`'s template") undersold the real
+diversity: the roll→check→stamp idea is realized through at least five distinct control-flow
+shapes, not one uniform shape:
+  - single-candidate nested-if rectangular chain (`FUN_1802446c0`, `FUN_180240020`,
+    `FUN_180241470`, `FUN_180246890`, `FUN_180246cb0`, `FUN_180245be0`, `FUN_180249370` — the last
+    is the 5-way SACK/FURNACE/ANVIL/SAW/WORKBENCH placer, taking an extra `char` sub-type
+    selector parameter that branches to a per-subtype cell shape and stamp tag);
+  - batch/dedup multi-post placement, collecting up to 5 deduplicated candidates before stamping
+    them as a set (`FUN_180243270`, and its AVX2-vectorized, caller-supplied-stamp-tag sibling
+    `FUN_180243760` which is shared across cases 0xa/0xb exactly as the dispatch table implied);
+  - radial/falloff placement using a geometry-distance helper (`FUN_18024be30`) for a circular
+    (squared-distance) footprint with smooth distance-weighted TYPE blending rather than a flat
+    stamp (`FUN_180247680`, `FUN_180248100`);
+  - exhaustive-scan-then-random-pick: no hash-rolled candidate position at all — instead scans
+    the entire area exhaustively for every valid cell, collects them all, and picks one with the
+    separately-documented cgen-style hash (`(x>>16^x^0x3d)*9; (x>>4^x)*0x27d4eb2d; x>>15^x`)
+    (`FUN_1802441a0`);
+  - delegates the single-cell clearance check to the already-verified shared helper
+    `FUN_18024a530` instead of inlining a nested chain, then stamps a short run of cells
+    (`FUN_180242e00`, `FUN_180246ea0`);
+  - dynamic footprint size (looked up via `FUN_18024a810`) plus a local min-score/flatness
+    pre-gate (combined LEVEL+TYPE score, reminiscent of but smaller than `FUN_180255be0`'s gate),
+    then delegates the actual stamp to a shared helper `FUN_18024afd0` (`FUN_1802472a0`).
+
+**Still genuinely not decoded** (updated 2026-12-01 against the four newest specs — the POI
+placer, wall-layout resolver, orchestrator and builder-cluster items above close most of what
+this line used to flag; what remains is carried forward from those same specs' own
+UNRESOLVED/UNCERTAIN sections, not overclaimed beyond them):
+
+- The pre-existing `FUN_1800df240`/fixture-population-provenance gaps noted elsewhere in this
+  doc (an unrelated subsystem — the runtime fixture-instantiation dispatch, §3/§6 — not
+  touched by this pass).
+- `FUN_1802394a0` ("density") and `FUN_180239f70` ("feature scalar") — the POI placer's own
+  lottery-modulus and rare-kind-variant dependencies (item 4) — **now have a real, corpus-
+  persisted decompile** (`re/tgen-decompile/fn/FUN_1802394a0.condensed.c`,
+  `FUN_180239f70.condensed.c`, added 2026-12-01 same-day follow-up; confirmed to inline simplex
+  noise, see item 3's note), closing the earlier "no decompile anywhere" gap — but their exact
+  per-term formula is still not transcribed into an exact portable JS formula, only structurally
+  characterized (weighted per-class noise accumulation, `powf`-reshaped ratio). That narrower
+  transcription is what remains open here.
+- `FUN_1803686c0`/`FUN_180368d60` — the **entire** horizontal footprint/shape test for
+  building kinds 8/11 and 9 respectively (item 12) — likewise have no decompile anywhere in
+  the corpus (`cwo-tgen-builders36-spec.md` §1c/UNRESOLVED #3); this file set cannot
+  determine those two kinds' true silhouette.
+- `FUN_1801b3e10`'s Phase E primary-corner/tower branch, edge-paint sweep, 4-way chamfer
+  carve, and Phases F/G/H (item 8) are specified exhaustively in prose with cited constants
+  and field writes, but **not** reduced to runnable code (`cwo-tgen-wallapplier-spec.md`
+  UNRESOLVED #1-3) — the single biggest remaining gap for a byte-exact wall-layout port.
+- `FUN_18022f2d0` Phase 5's independent small-feature roll (kind=11, odds 1-in-{9,5,3}, item
+  4) has an **uncertain** relationship to the regular lottery's own, differently-rolled
+  kind-11 case — not established whether this is one mechanism rendered twice or two
+  genuinely distinct ones (`cwo-tgen-poiplacer-spec.md` UNRESOLVED #3).
+- The orchestrator `FUN_1804d3ab0` itself (item 1) has **no caller anywhere in the current
+  corpus** (`cwo-tgen-orchestrator-spec.md` UNRESOLVED #1), and ~45 of its ~72 direct callees
+  have no standalone decompile at all — their roles above are argument-shape inferences, not
+  reads (same spec, §7 #4).

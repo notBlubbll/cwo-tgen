@@ -28,6 +28,13 @@ FUN_18022f120(worldTileX, worldTileZ, outRecords[], forceFlag)
  │                              └─ FUN_180236130(...) post pass
 ```
 
+`FUN_18022f2d0`'s 4th/5th arguments above are, precisely: `rec` (the same `out`/tile array) and
+**`mode`** — `0` on the `force=1` branch, `1` on the `class 0xd` branch, and a computed boolean
+on the ordinary-tile branch (§7a); nonzero `mode` makes the function run its own 5 `relax()`
+calls + a 4-bit shape-bitvector gate. The "(§7)" cross-references above remain valid — see that
+section for the now fully-specified control flow
+(`.opencode-findings/cwo-tgen-poiplacer-spec.md`).
+
 Coordinates: FUN_18022f120/FUN_180114f70 take **16x16-voxel tile indices**
 (proven by the stock-site extractor, whose `projection()` multiplies tile
 indices by 16 for voxel bounds). Heights are raw units, sea level 500
@@ -85,8 +92,10 @@ Produces the binary's **0x18-byte tile record**:
 | +0x10  | f32  | channelA |
 | +0x14  | f32  | channelB |
 
-(the POI placer later reuses bytes +0x04/+0x15/+0x16/+0x17 as kind/sub/
-footprint data — see §7.)
+(the POI placer later reuses/overwrites several of these same 24 bytes for its own kind/variant/
+shape metadata — the precise, byte-for-byte re-derived map is `+0x06` LEVEL, `+0x0c`/`+0x0d`
+blend bytes, `+0x0e` VARIANT, `+0x12` occupancy, `+0x13` shape/clear, `+0x14` KIND, `+0x18`/`+0x1a`
+flags; see §7, which supersedes the `+0x04/+0x15/+0x16/+0x17` byte guesses previously given here.)
 
 ### Stage A — positional warp (freq `DAT_180502290` = 0.25)
 
@@ -206,29 +215,93 @@ Fills a 296-byte context: `[0..1]` = centre (cx, cz), then
 class byte etc.), ordered `(x−1,z−1), (x−1,z), (x−1,z+1), (x,z−1), (x,z),
 (x,z+1), (x+1,z−1), (x+1,z), (x+1,z+1)`.
 
-## 7. FUN_18022f2d0 — THE POI/structure placer (size 28084) — LOCATED, port pending
+## 7. FUN_18022f2d0 — THE POI/structure placer (size 28084) — fully decompiled & specified (JS port written; not live-DLL-verified)
 
-`ulonglong FUN_18022f2d0(undefined8 ctx, int px, int pz, longlong tilesOut, char flag)`
+`ulonglong FUN_18022f2d0(undefined8 ctx, int px, int pz, longlong rec, char mode)` — params
+renamed from the skeleton read's `ctx, px, pz, tilesOut, flag` to the now-settled names.
 
-Confirmed from the decompile skeleton (28KB SIMD-heavy; full transcription
-deferred — this is the next big read):
+The entire 3072-line condensed decompile has been read in full (plus its 3 in-corpus callees)
+and exhaustively specified in `.opencode-findings/cwo-tgen-poiplacer-spec.md`, which supersedes
+the "28KB SIMD-heavy, full transcription deferred" placeholder this section previously carried.
+Every claim below is backed by that file's own `FUN_18022f2d0.c:N` line citations; this section
+only summarizes.
 
-- Precomputes SEVEN mix-chains (u29..u35) over `px*0x165667b1 + pz*0x27d4eb2f`
-  + neighbour salts (`±0x165667b1`, `+0x27d4eb2f` — i.e. hashed (px±1, pz±1)).
-- Scans cell loops bounded by `0x3c/0x3e` (60/62-tile windows).
-- Samples large-scale placement noise at **7-tile stride**:
-  `(uVar35*7 + 0x18080(98560), uVar70*7 + 0x2727(10023))` via `FUN_1800e2850`.
-- Uses its own constant bank (`DAT_180513xxx`, e.g. `DAT_1805132a0`,
-  `DAT_1805132bc`, `DAT_180512d70`, `DAT_1804fe6b8`) — values in
-  `tgen-constants.txt` where referenced.
-- Writes results into the tile array via `FUN_1801b3ae0(param_4, ...)` and
-  reuses record bytes `+0x04` (footprint-size bits), `+0x15/+0x16` (kind/sub
-  selector), `+0x17` (sub-position &15 / >>4), `+0x17 bit6 (0x40)` — exactly
-  the byte semantics the stock-site extractor relies on (267 verified sites).
-- Indexes the tile record array as
-  `(uVar77 & 0xfc0 | uVar73 & 0x3f) * 0x18` — packed 6+12-bit tile index.
-- Water test inside reads record byte +0x0d with `(x & 0xfe) == 2` (same
-  idiom as the legacy viewer code).
+**Parameters**: `ctx` = the 296-byte 3×3 neighbourhood context built by `FUN_1802012e0` (§6)
+immediately before every call; `px`/`pz` = the area's base tile coordinate (shifted left 6 and
+OR'd with a 0..63 sub-index internally); `rec` = the SAME 64×64-cell, 0x18-byte-stride tile/POI
+record array `FUN_18022f120` zero-inits and `FUN_180114f70` seeds; `mode` = `0` on the force/
+no-POI path, `1` on the water-class-`0xd` path, or the computed boolean
+`(byte)(tiles[4]-0x14)<0xfb` on the ordinary-tile path (§7a) — nonzero `mode` makes the function
+run its own 5 `relax()` calls + a 4-bit "shape bitvector" gate; `mode==0` skips them. The return
+value is vestigial (no observed caller reads it).
+
+**Record byte-offset table — corrected/completed** (supersedes this section's prior
+`+0x04`/`+0x15`/`+0x16`/`+0x17` guesses; re-derived byte-for-byte from both addressing forms the
+decompile uses, not assumed): `+0x06` u16 LEVEL (smoothed height-ish scalar); `+0x0c`/`+0x0d` u8
+"blend bytes" (the feature-field sampler's channel-A/channel-B outputs, below); `+0x0e` u8
+**VARIANT/size byte of the winning kind**; `+0x12` u8 occupancy/type byte (written by
+`FUN_1801b3ae0`, only read here); `+0x13` u8 **shape/clear byte** — values `1`/`4` mean
+"eligible", `2`/`3` (tested via `(byte&0xfe)==2`) mean "occupied/too close" (this `&0xfe==2`
+idiom lives at **`+0x13`, not `+0x0d`** as this section previously said); `+0x14` u8 **BUILDING/
+FEATURE KIND — the headline output**; `+0x18` (= next record's `+0x00`) a "next-cell already
+marked" flag; `+0x1a` (= next record's `+0x02`) a flag byte (bits `0x40`/`0x80` set from the
+feature sampler) that, at its own `+0x1a`, also doubles as a "hill-climb settled" marker. Record
+index is `((row&0x3f)<<6 | col&0x3f)*0x18` — confirms, more precisely, this section's prior
+`(uVar77 & 0xfc0 | uVar73 & 0x3f) * 0x18` claim.
+
+**Control flow, phases 0-7** (`hsalt(px,pz,salt)` and `mix3` below are this doc's own §4 `mix()`
+hash family under the spec's name; a SECOND, newly-identified hash family, **`mixGR`**
+(golden-ratio xorshift-lap: `t=((seed>>>16)^seed^0x3d)*9; t=((t>>>4)^t)*0x27d4eb2d;
+result=(t>>>15)^t` — final shift **15**, not mix3's 16, and uses `0x27d4eb2d`, **not**
+`0x27d4eb2f`), drives Phase 7):
+- **Phase 0** — derives **five candidate "halo" anchor positions** (one centre + 4 directional
+  satellites) inside the 64-wide window from **ten** literal salts (the earlier skeleton read
+  miscounted these as "seven mix-chains, u29..u35" — the registers were 7, the actual salts are
+  10, labelled A-J in the spec).
+- **Phase 1** (gated by `mode`) — calls `FUN_1801b3ae0` (`relax`, see §7b) 5×: once with no
+  recoverable coordinates (UNRESOLVED), and 4× centred on the four satellite positions; also
+  derives a 4-bit "shape bitvector" reusing the SAME `0x14cfc2cf`/`0x0c647156` edge-validation
+  salts as the sibling `FUN_1802517f0` (§7b).
+- **Phase 2/3** — unconditional neighbour-distance base hashes feeding Phase 4's cascade.
+- **Phase 4** — the main 64×64 blend loop (sequential; one `fVar134` scalar genuinely carries
+  across all 4096 cells, so iteration order must be preserved for a faithful port). Per cell,
+  samples `FUN_1802390b0` (a box-filter/"coverage-area²" interpolator over `ctx`'s 9 neighbour
+  slots — the SAME kernel already documented for `FUN_180112830`/`b110`, §2) into LEVEL and the
+  two blend bytes; rolls a doorway test whose last step is the **7-tile-stride
+  `noise70(absX*7+0x18080, absZ*7+0x2727)` roll this section already flagged — now confirmed as
+  one leaf of a larger clearance-scan sub-branch**; otherwise runs a "closest of the 5 halo
+  candidates" distance cascade and sets shape byte `2` for any cell within normalized distance
+  **0.85** of a candidate — **this is the spacing/overlap-avoidance rule**, since Phase 7 later
+  refuses any cell whose shape byte isn't `1`/`4`.
+- **Phase 5** — a SECOND, independent 62×62 terrain-roughness roll (odds 1-in-{9,5,3}) that can
+  also emit kind `11`; its relationship to Phase 7's own kind-`11` output is UNCERTAIN.
+- **Phase 6** — seeds ONE shared counter, `mix3(hsalt(px,pz,0xc4dffe0a))`, for the entire
+  4096-cell Phase 7 scan.
+- **Phase 7 — the actual placement decision**: border cells are evaluated via a shared **~2.00%**
+  `mixGR`-driven "rare ticket" roll (kind ∈ `{1,3,4,5,6}`, chosen by a nested cascade over 4
+  packed "blend-byte" thresholds). Interior cells first pass a validity gate (LEVEL above a
+  500/512 threshold, shape byte ∈ `{1,4}`, not already assigned), then attempt a regular lottery
+  at 1-in-{100,400} odds — promoted to as generous as **1-in-20** when an external "density"
+  sampler exceeds 0.25 — choosing kind ∈ `{7,8,9,11}` by a plain 4-way round-robin on the draw
+  counter (not by position); a miss of that lottery falls back into the SAME shared rare-ticket
+  roll border cells use. **There is no explicit placed-structure list**: all 4096 cells are
+  visited and independently rolled against one shared PRNG stream, so POI *positions* are
+  emergent from the scan order, while *quantity* is terrain/biome modulated via the density
+  override.
+
+**JS port**: complete and self-contained (spec §5), including a verbatim transcription of
+`FUN_1801b3ae0`/`FUN_1802390b0`/`FUN_1802012e0`. Two leaf dependencies, **`FUN_1802394a0`**
+("density") and **`FUN_180239f70`** ("feature scalar"), have **no decompile anywhere in the
+corpus** (confirmed by an exhaustive grep) and are modelled as required injected callbacks that
+throw rather than guess — the single biggest remaining gap for a byte-exact port. Not yet merged
+into `web/js/tgen.js`; not validated against a running copy of the game or a captured world.
+
+**Honest unresolved items** (full detail in the spec's §6; not upgraded to confident claims
+here): the no-coordinate `relax()` call at Phase 1; `FUN_1802390b0`'s exact parameter/axis
+mapping (high-confidence, not independently verified); Phase 5's write target and its
+relationship to Phase 7's own `kind=11`; the two external leaf dependencies' internal formulas;
+and the exact odds contributed by a secondary ~50%-gated noise promotion on a rare-ticket miss
+(not a closed-form constant).
 
 `FUN_180236130` (size 4227) runs afterwards as the post pass;
 `FUN_180237280` (size 7622) is the ordinary (non-POI) tile filler.
@@ -286,7 +359,9 @@ tiles builds ~980k triangles in a single draw call.
 - **Calls the POI placer itself**: `FUN_18022f2d0(ctx, px, pz, tiles,
   (byte)(tiles[4] - 0x14) < 0xfb)` — i.e. the ordinary path ALSO emits POIs,
   gated by a class-byte condition (record byte +4, one minus 0x14 wrapping
-  under 0xfb).
+  under 0xfb) — **verified accurate**, byte-for-byte, against the full
+  read's own call-site evidence, which also pins this value down as
+  `FUN_18022f2d0`'s `mode` parameter (`.opencode-findings/cwo-tgen-poiplacer-spec.md` §1).
 - Runs the placement detail helpers (see §7b), then `FUN_180236130(post,1)`.
 
 ### 7b. The structure-detail chain (decompiled 2026-11-30, this batch)
@@ -320,12 +395,51 @@ Helpers reached from FUN_180237280 / FUN_1802507a0 (files in `re/decomp/`):
   `FUN_180116e60` (another gate variant) + `FUN_18026ac20` validator + FOUR
   `FUN_18026aff0(x, z, bit, axis, 8|0x10, 1|2, seed)` segment calls (widths
   8/0x10, two axes) — reads as road/path quarter-strokes.
-- **FUN_1801b3ae0** (789B) / **FUN_1801b3e10** (27156B): record appliers
-  (small setter; large applier/serializer — pending read).
+- **FUN_1801b3ae0** (789B) / **FUN_1801b3e10** (27156B): record appliers — **both now
+  substantially decoded** (previously: pending read). `FUN_1801b3ae0` = `relax()`, a
+  window-clamped local terrain-smoothing op centred on `(x,z)` (NOT a full-grid pass as a prior
+  summary implied): a distance-gated running-average pass followed by a smoothstep-damped blend
+  pass, called 5× per area by `FUN_18022f2d0` to pre-flatten ground around each POI halo
+  candidate before its own main blend loop runs — fully transcribed
+  (`.opencode-findings/cwo-tgen-poiplacer-spec.md` §2.4). `FUN_1801b3e10` = the shape-1
+  "wall-layout" applier dispatched by `FUN_180237280`'s ordinary-filler validator when its shape
+  code is `1`: its full 4328-line body is now read in full and mechanically brace-traced,
+  phase-by-phase (corner resolution → cyclic search/floor-flatten → 22×22 ownership stamp → SIMD
+  setup → the 4×4 gate/tower/chamfer/merlon lattice → battlements/corner-heal → cross-seam
+  propagation) — see the "remaining untranslated" note below for the exact scope/confidence
+  split, and `.opencode-findings/cwo-tgen-wallapplier-spec.md` for the full spec.
 
-Remaining untranslated: FUN_18022f2d0's interior (kind-choice arithmetic),
-FUN_1801b3e10, FUN_180259250, FUN_180269640/930/9c30/ac20/aff0/25a810 leaf
-helpers, FUN_180236130 post pass.
+Remaining untranslated, updated: **FUN_18022f2d0's winner-stamping walk (kind-choice arithmetic)
+is now resolved in full** — phases 0-7, both hash families, the complete record byte-offset
+table, and a JS port (two leaf dependencies, `FUN_1802394a0`/`FUN_180239f70`, still have no
+decompile anywhere in the corpus and remain required external callbacks); see §7 above and
+`.opencode-findings/cwo-tgen-poiplacer-spec.md`. **`FUN_1801b3e10`'s 4328-line body has likewise
+now been read in full, but is not fully ported**: Phases A (corner resolution), B (cyclic search
++ floor flatten) and C (22×22 ownership stamp) are mechanically verified AND smoke-tested JS
+(262,500 `(param_1..param_5)` combinations, 0 crashes, all 9 `CORNER_TABLE` entries reachable as
+the resolved secondary corner), Phase D (SIMD broadcast setup) is fully reduced to named
+constants, and Phase E's gate/doorway decision is also reduced to code (faithful-intent,
+moderate confidence — not independently re-verified to the Phase A-C standard) — but Phase E's
+primary-corner/tower branch, its 4-way chamfer carve (moderate-confidence AVX2-intrinsic
+reconstruction), and Phases F/G (battlement strip + corner-consistency heal) and H (cross-seam
+propagation + final height-cache pass) are specified exhaustively in prose with every constant
+and field write, **not yet reduced to runnable code**. Treat `FUN_1801b3e10` as substantially,
+not completely, decoded — see `.opencode-findings/cwo-tgen-wallapplier-spec.md` for the exact
+phase-by-phase scope and confidence levels. Still genuinely untranslated:
+FUN_180269640/930/9c30/aff0 leaf helpers, FUN_180236130's remaining room-geometry helpers beyond
+FUN_18023a9d0 + 8 already identified, and FUN_18025a810/FUN_1802507a0's own further leaf
+dependencies. See also `docs/STRUCTURES.md` §13 and
+`.opencode-findings/cwo-tgen-call-graph-closure-2026-12-01.md` for the earlier 2026-12-01
+characterization pass that first confirmed FUN_1801b3e10's 27156 raw bytes (its 155,891-byte
+`.condensed.c` text is just Ghidra's C expansion of the same function, not a different/bigger
+function; it's a real monolithic 4328-line, 0-callee body) and established its
+orientation/dimension-table/height-guard/fallback shape, FUN_180236130 (fully decoded, and its
+callees FUN_18023a9d0 + 8 further room-geometry helpers identified and partly decoded),
+FUN_18025a810 (characterized: a per-shape-ID × per-orientation perimeter-stamper; Ghidra's
+apparent "indirect calls" inside it are mis-rendered internal jump-table labels, NOT real
+external callees — it has exactly one real callee, FUN_180268960), and FUN_1802507a0 (confirmed
+4138 raw bytes, its 3 callees FUN_180259250/FUN_18025a040/thunk_FUN_1804f04a0 were already known;
+the function wraps a clearance/minimum scan, now decoded).
 
 ## 8. Mapping to `web/js/tgen.js`
 
@@ -349,7 +463,7 @@ tiles, the biased-int32 village vicinity (2147485xxx), and wrapped u32 edges.**
 | `lowground` | FUN_180117220 | exact port |
 | `nineCellGate` | FUN_180116f90 | exact port (column salts + rare-ticket logic); live-verified via the water gate |
 | `zoneAt`/`zt`/`i5`/`tag` | old legacy fields | LEGACY — real zone typing comes from FUN_180237280 (pending decode) |
-| POI kind/sub/footprint | FUN_18022f2d0 | pending (placed with real data via the extractor meanwhile) |
+| POI kind/sub/footprint | FUN_18022f2d0 | **algorithm fully specified** (phases 0-7, hash families, record byte-offset table, kind/variant decision logic; standalone JS port written — 2 external leaf deps, `FUN_1802394a0`/`FUN_180239f70`, remain unresolved, no decompile anywhere in corpus); not yet merged into `tgen.js` — the viewer still places POIs with real data captured via the extractor; see `.opencode-findings/cwo-tgen-poiplacer-spec.md` |
 
 Legacy renderer notes: `cls=2` still marks all water classes for the blend
 consumers; `b6` is retired (no decompiled counterpart); site platforms are
@@ -420,7 +534,13 @@ chunk boundary at (0, z).
 
 ## 11. Honest gaps (surface layer)
 
-1. FUN_18022f2d0 full transcription (placement arithmetic, kind-choice chain).
+1. FUN_18022f2d0 full transcription: **RESOLVED** — phases 0-7, both hash families (`mix3`, and
+   a newly-identified `mixGR` golden-ratio family), the full record byte-offset table, and the
+   complete kind/variant decision logic (rare ~2% ticket + regular 1-in-{100,400,20} lottery)
+   are now specified in full, with a standalone JS port (2 external leaf dependencies,
+   `FUN_1802394a0`/`FUN_180239f70`, remain unresolved — no decompile exists anywhere in the
+   corpus; not live-DLL-verified; not yet merged into `web/js/tgen.js`). See §7 and
+   `.opencode-findings/cwo-tgen-poiplacer-spec.md`.
 2. FUN_180237280 (ordinary tile filler) — consumes tile classes; may hold the
    zone/typing semantics retiring `zoneAt`.
 3. FUN_180236130 post-pass.
