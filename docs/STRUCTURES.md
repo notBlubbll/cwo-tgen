@@ -1307,6 +1307,53 @@ Per-tile masonry/roof/floor column, for every `isPrimaryBuilding` kind (1,3,6,7,
                         castle-equivalence test (not yet resolved — see "still open" below)
 ```
 
+### Completing the building-dispatch family: palette helpers + 6 new minor-tile-kind builders
+
+A follow-up pass independently decompiled the 12 remaining addresses `OmegaBuilding.cpp`'s own
+internal (non-RVA-cited) helper functions and `omega_structure_samples.py`'s `BUILDERS` dict imply
+exist. **All 5 palette/descriptor helpers confirmed**: `roof_palette` (exhaustive match, every
+style/variant branch), `trim_palette` (fuses the separate `style==2` post-hoc override into one
+function), `floor_material` (really a fused "compute `frame.floor` color + `buildFloorColumn`'s
+`mode`/`seed` locals" helper, not a plain palette fetch), `floors` (the batched-rectangle form of
+`buildFloorColumn`). `descriptor` (the real native form of `describe()`) matches every computed
+value exactly — traced by hand through load-bearing comma-operator side effects to confirm it
+reproduces every `styleFor()` case `OmegaBuilding.cpp` claims — but has a legitimately broader,
+fused real scope (it does its own tile-record and area-kind lookup rather than requiring a
+pre-resolved caller, and carries extra per-neighbour-direction cache fields with no `Frame`
+counterpart), plus two previously-undocumented fixed style values (**7** for kinds 17/18/19,
+**12** for kind 10) that `styleFor()` never claims since neither kind is `isPrimaryBuilding`.
+
+**`0x18037a850` is conclusively resolved**: an exact `0x29`(41)/`0x974`(2420) constant match
+confirms it is the AVX2-vectorized form of `primarySite()`'s own `maximum-minimum<41 &&
+extra<2420` tail suitability check, reading the same survey grid the caller already has (not an
+independent re-sampling, settling that open question from earlier this pass).
+
+**Six new tile-kind builders documented** (kinds 4, 5, 10, 11-13, 17-19, 29-31 — none have a
+cubeworld3 counterpart, since none are `isPrimaryBuilding` kinds, so these are new ground truth
+rather than comparisons):
+- **Kind 4**: minimal box fill + 4-side passage cuts, fixed near-white colour (150.0f), no
+  floor/roof/stair logic — a simple scenery/furniture-class tile.
+- **Kind 5**: the most elaborate — foundation+ledge fill, a fixture-table write, full gable+cover
+  roof, floor paint, conditional window/door carve-outs, 4-side passages, an extra fixture call.
+  Its fixture-table write **independently confirms, from the binary side, a zone/fixture record
+  layout `omega_structure_samples.py` had only inferred from the Python side** (fixture count at
+  `zone+0x80048`, 64-byte-stride records at `zone+0x48+i*64`).
+- **Kind 10**: a thin two-call shim delegating all real construction to an unexamined function.
+- **Kinds 11/12/13**: 2-3 small decorative/functional object placements per kind (object IDs
+  0x15/0x16/0x17/0x18/0x19/0x1a/0x70 — concrete meaning not yet resolved).
+- **Kinds 17/18/19**: floor-paint only; kind 19 alone additionally gets a full pitched roof.
+- **Kinds 29/30/31 are NOT a building painter at all** — independently confirmed to be a
+  Worley/cellular-noise ground-decoration placer (rocks/scatter/vegetation-class objects),
+  reusing the already-confirmed terrain noise tables and the `FUN_18010f140` height-gather
+  helper, sharing only the area/world memory layout with the building families. A genuinely
+  different *kind* of system from everything else in this cluster.
+
+This extends the earlier "shared low-level primitive layer" finding (building §14 above) from two
+to **at least three** independent top-level dispatch families — the primary-building family, the
+wall/tower family, and now these six minor-kind builders all reuse the same masonry-rectangle/
+passage/roof primitives (`0x18010d0d0`, `0x180108660`, `0x1800fb8a0`, `0x1800e8030`). Full detail:
+`.opencode-findings/cwo-tgen-building-dispatch-completion-2026-12-02.md`.
+
 ### The Instance A / Instance B duplicate-compiled cluster (new architectural fact)
 
 The 0.2.5 binary contains **at least two complete, independently-compiled copies** of the entire
