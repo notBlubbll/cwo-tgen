@@ -1330,7 +1330,17 @@ project's own Instance-B grass/earth/rock colour functions, not generic noise va
 ### Still open (precisely scoped, not glossed over)
 
 1. **Courtyard doorway system** (`FUN_180361770`'s ~42-entry neighbour cross-reference) has zero
-   JS/cpp equivalent — courtyards currently render as leveled-but-gateless ground.
+   JS/cpp equivalent — courtyards currently render as leveled-but-gateless ground. **Partially
+   closed 2026-12-02**: the system's "finalize a byte" step is now fully decompiled — it calls
+   `courtBuilding` (`0x1803609e0`, confirmed, not circumstantial), a reusable helper that stamps
+   the resolved neighbour's level/variant across a 3×3 footprint with caller-supplied type tags.
+   Two further functions, `courtyardRoads` (`0x1803717e0`, a BFS pathfinder confined to one
+   `Plan`'s own grid, reusing `Plan::direction`) and `courtDetails` (`0x180372050`, an area-wide
+   BFS from gate points to the nearest wall-ring neighbour), are strong, well-evidenced
+   hypothesis candidates for carving an actual walkable path to the resolved doorway — but their
+   call edge from `0x180361770` itself was not independently observed, only inferred from shared
+   data shapes; a follow-up re-decompile of `0x180361770` specifically would close this
+   completely. Detail: `.opencode-findings/cwo-tgen-road-network-decompile-2026-12-02.md`.
 2. **`wallStoneRGB`'s final 3-lane `/2` RGB pack** was not traced end-to-end through
    `FUN_18010ebd0`/`FUN_1800e92b0`.
 3. **`roleSign`'s real native address is unidentified** — `0x1800f4c60` is confirmed to be
@@ -1344,14 +1354,79 @@ project's own Instance-B grass/earth/rock colour functions, not generic noise va
    function in the `cwo-v1143` project, blocking independent confirmation of its claimed twin
    relationship with `FUN_18035d940`.
 
-A follow-up pass (decompiling the remaining building-dispatch addresses, the ~40-function
-room/road/link family, and specifically targeting items 1-6 above) was launched the same day
-this section was written; check `.opencode-findings/` for a dated follow-up before assuming the
-list above is still current.
+### The settlement road/link network (new, 2026-12-02)
+
+Alongside the per-kind room family above, a full "settlement road/link network" module was
+independently decompiled and documented (20 functions, `0x18035f680`-`0x18038fc60`): road
+tracing/splicing (`routeFromRoad`/`routeBlocked`/`reserveRoute`/`connectRoute`/`traceRoad`),
+road-group styling (`connectRoadGroups`), area-to-area link topology
+(`neighborLinks`/`drawNeighborLinks`), a shared corridor-validation toolkit
+(`nextLink`/`linkDirections`/`linkPath`/`chooseLinkEnd`), and a generic "blend a structure
+smoothly into surrounding terrain" pair (`localGroundHeight`/`structureSurface`, a separate
+instance of the same smoothstep technique as the already-documented POI-halo `relax()`). **One
+exact validation worth highlighting**: `regionStyle` (`0x1801141b0`) is a case-for-case match of
+`omegawalls.js`'s already-shipped `styleFor()` — independent confirmation, zero changes needed.
+None of this road/link module is yet ported into `web/js/`. Full detail:
+`.opencode-findings/cwo-tgen-road-network-decompile-2026-12-02.md`.
+
+A follow-up pass (decompiling the remaining building-dispatch addresses, the room/road/link
+family above, and specifically targeting the loose ends from Batches 1-4) was launched the same
+day this section was written; check `.opencode-findings/` for a dated follow-up before assuming
+any "still open" item above is current.
+
+### The per-kind room/POI construction family — `constructFamily`, a second finer-grained dispatcher
+
+Below `areaPass`'s coarse `kind ∈ {0,1,2,5}` routing (the chain above), a **second dispatcher**,
+`constructFamily` (`0x180364340`, 390 bytes, a fully-resolved literal `switch`), takes a specific
+per-tile `PoiKind025` number and routes it to one of 17 named placement functions — independently
+confirmed this session by reading the switch's own Ghidra-recovered case numbers, which turned
+out to be **exactly** the §1 catalog's selector values, not an inference:
+
+| Kind # | §1 name | Placement function | Behaviour |
+|---|---|---|---|
+| 7 | CLEARING | `FUN_180364cd0` | 128-attempt hash-retry single-cell stamp |
+| 8 | PLATEAU | `FUN_180366120` | same, wider neighbourhood validity chain |
+| 9 | ROCK | `FUN_180367ab0` | 3-cell row + 35%-odds companion rock |
+| 10 | RIVERBANK | `FUN_180367f20` | searches for an existing linear/road feature to sit beside |
+| 11 / 12 | CURRENT / SPRING | `FUN_180368410` (shared, mode flag) | AVX2 4-lane hash pre-check; writes kind at an anomalous `+0x14..+0x16` field, not `+0x1b` (open question) |
+| 13 | CAVE | `FUN_180368e50` | whole-grid scan, 8-cell cluster stamp |
+| 14 | TREE | `FUN_180369370` | same retry skeleton as 7/8 |
+| 15 | TOWER | `FUN_18036b540` (largeTower) | 2×2 cell cluster |
+| 16 | WATCHTOWER | `FUN_18036b960` (smallTower) | single cell (smaller than Tower) |
+| 17 | CRYPT/TOMB/MAUSOLEUM | `FUN_18036bb50` (singleHouse) | single cell via `freeSquare` |
+| 18 | HILL | `FUN_18036c330` | **sculpts terrain height** via `siteDistance` noise before stamping — not just tagging |
+| 19 | POND | `FUN_18036cdb0` | 11-cell cluster via `siteDistance` disc search |
+| 20-24 | RUINED CHAPEL/MAUSOLEUM/OUTPOST/STONE CIRCLE/RUINED ARCHIVE | `FUN_18036e020` (shared, kind forwarded as a parameter) | kind 23 (STONE CIRCLE) gets a literal 9-cell contiguous ring search; 20/24 share identical code (grammar-only distinction) |
+| 32 | GRAVEYARD | `FUN_180361770` (= the already-confirmed `courtyard`) | reused, not a dedicated function |
+| 33 / 34 | FORT / RUINED FORT | `FUN_1803628c0` (= the already-confirmed `enclosure`/`addPlan`) | reused, mode flag |
+| 35 | MAGE TOWER | `FUN_18036a890` (squareKeep) | 15-cell contiguous rectangular foundation |
+| 36 | GNOLL SETTLEMENT | `FUN_18036bf50` (site36) → `makePlan36`→`applyPlan36`→`cellPlan36` | the only true multi-building generator: 2-6 huts in a shared W×H lot, BFS-pathfinded footpaths to perimeter gates |
+
+Kinds 25-31 (the village sub-buildings and both dungeon kinds) are **explicitly excluded**
+(`default: return 0`) — built by the already-confirmed `writeVillageLots`/`writeTown` and
+`undergroundTemple` systems instead, not this family.
+
+**Two cross-cutting mechanisms discovered, confirmed from fresh decompile (not inferred):**
+1. A near-universal convention: **write the literal kind number at tile offset `+0x1b`, with a
+   salted variant byte at `+0x1c`** — confirmed by direct literal writes in 14 of the 15
+   kind-dispatch functions. The one exception, `site11or12` (kinds 11/12), writes its kind byte at
+   a different field (`+0x14`/`+0x15`/`+0x16`) instead — flagged as an open question, not resolved.
+2. A per-area **`Area.header[4]` "dominant kind already decided" mutual-exclusion gate**: HILL
+   (18) refuses to form when the area's dominant kind is already CLEARING/PLATEAU/ROCK/
+   RIVERBANK/CURRENT (7/8/9/10/11); POND (19) refuses when the area is already CLEARING (7). The
+   same mechanism was already known for CAVE (13) from earlier work (`primarySite`/`finalizeArea`
+   both special-case `kind==13`) — this pass shows it is a deliberate, general area-level
+   exclusion system between competing natural-feature kinds, not a one-off.
+3. `freeSquare` (`0x18036f1e0`) is the shared, pure (zero RNG) clearance-check predicate reused
+   across most of this family: a cell is valid when no kind is already stamped (`+0x1b==0`), its
+   height-class is outside a forbidden band, and two other occupancy flags are clear.
+
+Full per-function evidence: `.opencode-findings/cwo-tgen-room-family-decompile-2026-12-02.md`.
 
 ### Source findings (full citations, line-level evidence)
 
 `.opencode-findings/cwo-tgen-full-port-roadmap-2026-12-02.md` (overall roadmap + synthesis),
 `cwo-tgen-wall-rva-verification-2026-12-02.md` (10 addresses), `cwo-tgen-building-rva-verification-2026-12-02.md`
 (9 addresses), `cwo-tgen-settlement-rva-verification-2026-12-02.md` (6 addresses),
-`cwo-tgen-terrain-feeder-rva-verification-2026-12-02.md` (13 addresses).
+`cwo-tgen-terrain-feeder-rva-verification-2026-12-02.md` (13 addresses),
+`cwo-tgen-room-family-decompile-2026-12-02.md` (21 addresses, the per-kind construction family).
