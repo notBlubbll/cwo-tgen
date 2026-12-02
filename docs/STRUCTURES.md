@@ -1374,20 +1374,53 @@ exact parameter-signature matches to `cubeworld3`'s public `OmegaTerrain.h` API 
 project's own Instance-B grass/earth/rock colour functions, not generic noise variants; not
 100%-settled since their actual callers weren't traced this pass.
 
-### Still open (precisely scoped, not glossed over)
+### Loose ends — all resolved (2026-12-02 same-day follow-up)
 
-1. **Courtyard doorway system** (`FUN_180361770`'s ~42-entry neighbour cross-reference) has zero
-   JS/cpp equivalent — courtyards currently render as leveled-but-gateless ground. **Partially
-   closed 2026-12-02**: the system's "finalize a byte" step is now fully decompiled — it calls
-   `courtBuilding` (`0x1803609e0`, confirmed, not circumstantial), a reusable helper that stamps
-   the resolved neighbour's level/variant across a 3×3 footprint with caller-supplied type tags.
-   Two further functions, `courtyardRoads` (`0x1803717e0`, a BFS pathfinder confined to one
-   `Plan`'s own grid, reusing `Plan::direction`) and `courtDetails` (`0x180372050`, an area-wide
-   BFS from gate points to the nearest wall-ring neighbour), are strong, well-evidenced
-   hypothesis candidates for carving an actual walkable path to the resolved doorway — but their
-   call edge from `0x180361770` itself was not independently observed, only inferred from shared
-   data shapes; a follow-up re-decompile of `0x180361770` specifically would close this
-   completely. Detail: `.opencode-findings/cwo-tgen-road-network-decompile-2026-12-02.md`.
+Every open item below was independently chased down the same day; all six resolved to a
+definitive verdict (five positively, one negatively) — `.opencode-findings/cwo-tgen-partial-resolution-2026-12-02.md`.
+
+1. **`wallStoneRGB`'s full RGB pack**: the chain is `0x1800e6af0` → `0x1800e5b40` → `0x18010d7d0`
+   (calls `0x180114e20`, then applies `×0.5`/clamp-255/byte-pack — both scale constants
+   independently read straight out of `.rdata`) — an exact match to the formula, including the
+   `/2`, resolving the item flagged in the wall-layout section above.
+2. **The inter-room passage castle-mask discrepancy** (building-dispatch section above) is
+   **corrected, not just resolved**: the earlier finding's own citation of the `0x1041c000`
+   tower-mask bit set (`{14,15,16,21,28}`) contained a transcription slip (21 instead of 22). With
+   the corrected mask (`{14,15,16,22,28}`), there is **no divergence at kind 14** as previously
+   claimed — the one real, narrow divergence is at **kind 28** only (the independent round keep),
+   which the native binary's tower-test excludes from suppression while `OmegaBuilding.cpp`'s
+   isolated `castle()` lambda does not.
+3. **`roleSign`'s real address**: found inlined inside `buildPrimaryColumn` (`0x1800f4c60`) at a
+   precisely located block — confirmed by four independent exact matches (kind gate, a packed
+   64-bit object-ID lookup table, the Z-offset, a rotation literal) plus a direct corroborating
+   `cubeworld3` source comment.
+4. **`FUN_180370f50`'s semantic label**: has exactly one caller in the entire binary
+   (`FUN_180360c50`), whose gating logic (always/40%-coin-flip/never, by return value) directly
+   confirms the "house-site FIRST-choice" framing.
+5. **The earth/rock colour "open tension"**: resolved in favour of the colour framing —
+   new direct callers consume both functions' outputs unambiguously as RGB triples. This means
+   `docs/TERRAIN_PIPELINE.md`'s older "landscape sampler"/"cave detail layer" framing for these
+   specific compiled bodies is outdated and should be read as superseded by `terrainEarthColor`/
+   `terrainRockColor` (not yet edited in that file as of this writing).
+6. **`FUN_1802390b0`'s function boundary — resolved negatively**: a forced, read-only re-split
+   (confirmed nothing persisted to the shared project) proves this address is pure
+   `vkUpdateDescriptorSets` Vulkan graphics code with zero terrain content, **actively refuting**
+   the claimed box-filter/twin relationship with `0x18035d940` rather than merely failing to
+   confirm it. Where (if anywhere) the real box-filter function lives in 0.2.5 is a new, separate,
+   not-yet-chased question.
+
+**Courtyard doorway system** (`FUN_180361770`'s ~42-entry neighbour cross-reference) remains the
+one genuinely open item, now mostly (not fully) closed: it has zero JS/cpp equivalent — courtyards
+currently render as leveled-but-gateless ground. The system's "finalize a byte" step is fully
+decompiled — it calls `courtBuilding` (`0x1803609e0`, confirmed, not circumstantial), a reusable
+helper that stamps the resolved neighbour's level/variant across a 3×3 footprint with
+caller-supplied type tags. Two further functions, `courtyardRoads` (`0x1803717e0`, a BFS
+pathfinder confined to one `Plan`'s own grid, reusing `Plan::direction`) and `courtDetails`
+(`0x180372050`, an area-wide BFS from gate points to the nearest wall-ring neighbour), are strong,
+well-evidenced hypothesis candidates for carving an actual walkable path to the resolved doorway —
+but their call edge from `0x180361770` itself was not independently observed, only inferred from
+shared data shapes; a follow-up re-decompile of `0x180361770` specifically would close this
+completely. Detail: `.opencode-findings/cwo-tgen-road-network-decompile-2026-12-02.md`.
 2. **`wallStoneRGB`'s final 3-lane `/2` RGB pack** was not traced end-to-end through
    `FUN_18010ebd0`/`FUN_1800e92b0`.
 3. **`roleSign`'s real native address is unidentified** — `0x1800f4c60` is confirmed to be

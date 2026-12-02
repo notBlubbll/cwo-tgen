@@ -553,9 +553,19 @@ chunk boundary at (0, z).
    exact parameter-signature matches to the sibling `cubeworld3` project's
    public `terrainEarthColor`/`terrainRockColor`/`terrainGrassColor` API
    (5/8/9-parameter shapes matching exactly) — strong evidence these three are
-   grass/earth/rock COLOUR functions, not generic "noise variants", though
-   still not 100%-settled since the actual callers were not traced either
-   this pass or the original one. See §12 for full detail.
+   grass/earth/rock COLOUR functions, not generic "noise variants". **Settled
+   2026-12-02 (same-day follow-up)**: newly-found, newly-decompiled direct
+   callers of `FUN_1800e09a0`/`FUN_1800e1ca0` consume their outputs
+   unambiguously as RGB colour triples (one via tint-scaling into a
+   material-tagged record, one via the exact `×0.5`/clamp-255/byte-pack
+   pipeline already confirmed for a known colour painter elsewhere in this
+   doc) — resolved in favour of the colour-function framing.
+   `docs/TERRAIN_PIPELINE.md`'s older "landscape sampler (per-tile heights)"/
+   "cave/detail layer" framing for these specific compiled bodies (that
+   document's own, now-superseded, Stage 3 description) should be read as
+   outdated; this document's own gap note is the corrected, current framing.
+   `.opencode-findings/cwo-tgen-partial-resolution-2026-12-02.md` has the
+   full caller decompiles.
 5. DLL sha note: RESOLVED — the file at `game-lib/releases/c5c08b24…/` hashes
    `574fe21baa2bce757832de126ed57941c45433ee96fced25ee6d7023b75c8f17`, which is
    exactly the extractor's canonical `AVX` sha (the directory name is a stale
