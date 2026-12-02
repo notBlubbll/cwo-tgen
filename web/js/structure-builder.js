@@ -295,7 +295,30 @@
 
   // ---- Per-family recipes -------------------------------------------------------------------
 
-  function buildSettlement(b, w, d, rnd, kind) {
+  function buildSettlement(b, w, d, rnd, kind, seed) {
+    if (kind === 1 && global.VillageGenerator) {
+      // REAL GENERATOR (added 2026-12-02): writeVillageLots (ported verbatim in
+      // web/js/omegavillage.js from cubeworld3's independently-0.2.5-reverified
+      // OmegaVillageLots.inc) decides each tile's building/road/yard kind across a real
+      // multi-plot village footprint; buildPrimaryColumn (ported verbatim in
+      // web/js/omegabuilding.js from OmegaBuilding.cpp) paints each building tile's actual
+      // shell/roof/floor/stair/door voxels. web/js/village-generator.js's own header
+      // documents exactly what in that wiring is new integration glue, not a decompiled
+      // port. See docs/STRUCTURES.md §14/§15. This replaces the fixed wallBox-loop village
+      // below, which stays only as the no-dependency fallback (if the three Omega* scripts
+      // somehow are not loaded, or this specific seed happens to roll an empty lot).
+      try {
+        const real = global.VillageGenerator.generate(seed >>> 0);
+        if (real) {
+          for (const v of real.voxels) b.put(v.x, v.y, v.z, v.c);
+          for (const f of real.fixtures) b.fixture(f.x, f.y, f.z, f.label);
+          return true; // signal to build(): real generator used, skip the generic fence ring
+        }
+      } catch (e) {
+        if (typeof console !== "undefined")
+          console.warn("VillageGenerator failed, falling back to placeholder village:", e);
+      }
+    }
     if (kind === 29) { // Windmill
       const base = wallBox(b, 0, 0, Math.min(w, 10), Math.min(d, 10), 7, C_STONE, C_BARK, 0, rnd);
       const topY = base.h + 1;
@@ -446,13 +469,17 @@
     const b = builder();
     const lw = Math.max(6, Math.min(48, w / 8));
     const ld = Math.max(6, Math.min(48, d / 8));
-    if (family === "settlement") buildSettlement(b, lw, ld, rnd, selector);
+    let usedRealVillage = false;
+    if (family === "settlement") usedRealVillage = buildSettlement(b, lw, ld, rnd, selector, seed);
     else if (family === "military") buildMilitary(b, lw, ld, rnd, selector);
     else if (family === "dungeon") buildDungeon(b, lw, ld, rnd, selector);
     else if (family === "ancient") buildAncient(b, lw, ld, rnd, selector);
     else if (family === "nature") buildNature(b, lw, ld, rnd, selector);
     else wallBox(b, 0, 0, lw * 0.6, ld * 0.6, 4, C_WOOD, C_BARK, 0, rnd);
-    if (selector === 1 || (family === "military" && lw > 16 && (selector === 2 || selector === 33 || selector === 34))) {
+    // The real generator's output is a complete, bounded village at real-world-voxel scale
+    // (not the lw/ld-compressed placeholder scale a fence ring here assumes) -- skip the
+    // generic ring when it ran; it already looks like a real settlement without one.
+    if (!usedRealVillage && (selector === 1 || (family === "military" && lw > 16 && (selector === 2 || selector === 33 || selector === 34)))) {
       fenceRing(b, 0, 0, lw, ld, darker(C_WOOD, 0.7));
     }
     return { voxels: b.voxels, fixtures: b.fixtures };

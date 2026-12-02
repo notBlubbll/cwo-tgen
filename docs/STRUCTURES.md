@@ -1510,3 +1510,118 @@ Full per-function evidence: `.opencode-findings/cwo-tgen-room-family-decompile-2
 (9 addresses), `cwo-tgen-settlement-rva-verification-2026-12-02.md` (6 addresses),
 `cwo-tgen-terrain-feeder-rva-verification-2026-12-02.md` (13 addresses),
 `cwo-tgen-room-family-decompile-2026-12-02.md` (21 addresses, the per-kind construction family).
+
+---
+
+## 15. A real, working village generator — ported, wired, and shown beside the real capture (2026-12-02)
+
+### Why this section exists
+
+§14 verified the decompiled chain but left `writeVillageLots` and `buildPrimaryColumn` as cited
+C++ source, not running JS. Two full ports closed that gap:
+
+- `web/js/omegavillage.js` — a complete, line-for-line port of all 3652 lines of
+  `OmegaVillageLots.inc`'s `writeVillageLots` (RVA `0x18034da40`) plus `OmegaVillage.cpp`'s
+  `TownLanes` SIMD-emulation helpers and the `writeTown` bounds-checked entry point. Lot-table
+  candidate selection, reservation stamping, footprint leveling, the road-direction cascade, the
+  full per-cell "kind" stamping pass, and the 64x64-grid-boundary record propagation are all
+  ported and verified (three editing rounds; 650,000+ cumulative test calls; three real bugs
+  found and fixed in the source material's own translation — an infinite loop, missing dispatcher
+  states, a variable collision, and a comma-expression side-effect gate — full detail in
+  `.opencode-findings/cwo-tgen-omegavillage-port-2026-12-02.md`).
+- `web/js/omegabuilding.js` — a complete port of `OmegaBuilding.cpp`'s building-column painter
+  (shell, pitched roof, floor, inter-room joins, stair flights, windows/doors, timber framing,
+  chimneys, the independent round-keep dispatch), delegating `styleFor`/the palette functions to
+  the already-verified `omegawalls.js` rather than duplicating them. Smoke-tested against all 15
+  `isPrimaryBuilding` kinds (597/597 checks). Full detail in
+  `.opencode-findings/cwo-tgen-omegabuilding-port-2026-12-02.md`.
+
+Both ports target Omega **0.2.1** (cubeworld3's own disclosed version gap, see §14's own note) —
+re-verified against this project's canonical 0.2.5 binary only at the granularity §14 already
+covers (dispatch addresses, constants, formulas), not re-proven byte-for-byte for this specific
+combination of the two.
+
+### The wiring: `web/js/village-generator.js` (new integration glue, NOT a decompiled port)
+
+Neither ported file decides how to call the other. `village-generator.js` is original code
+written this session that: picks a deterministic `(areaX, areaY, anchorX, anchorY, siteByte)`
+from a seed (no real terrain site backs this — same role as `structure-builder.js`'s own
+`mulberry32` placeholder seeding); calls `writeTown` once into a fresh `Area`; scans all 4096
+tiles for `isPrimaryBuilding(tileKind(tile))`; and for each hit, builds a 3x3 tile neighbourhood,
+calls `describe()` for a `Frame`, and calls `buildPrimaryColumn` once per world (x,y) column
+across that tile's extended -4..19 footprint (eaves/battlements paint slightly outside a tile's
+own 16x16) and its full `baseZ-10 .. maxWrittenZ()` height range. Tiles are visited in row-major
+order; where two tiles' calls paint the same voxel, the later one wins (plain overwrite) — a
+reasonable, deterministic choice, not a verified replication of the real engine's own
+accumulation order (no single native "driver" loop doing exactly this was captured this
+session).
+
+Two more integration-level (not independently re-verified) decisions, made honestly rather than
+left silently implicit:
+- **Color doubling.** `OmegaBuilding.h` itself calls the packed voxel's low 3 bytes
+  "half-intensity RGB, material in the high byte". This file doubles them back out (clamped to
+  255) for a normal-brightness render — the common "store at half precision, double at render
+  time" pattern — but that has not been cross-checked against the real engine's own renderer.
+- **Sentinel literals.** Three magic constants appear as direct column writes in
+  `omegabuilding.js` (never produced by `paintedVoxel`/`masonryVoxel`, so an exact-value test
+  cannot collide with a real painted color): `0x00016400` and `0x00036400` are used exclusively
+  as the "not solid" branch everywhere they appear (interior air, window/door apertures, stair
+  headroom, keep crenellations) and are treated as air here. `0x01096400`
+  (`OmegaBuilding.cpp`'s own comment: "the type-21 door object... is not an empty aperture") is
+  treated as a solid object marker with no real captured color, surfaced as a `fixture` label
+  ("Door/window") instead of an invented RGB value.
+
+### Where it's wired in, and where it isn't
+
+- `web/js/structure-builder.js`'s `buildSettlement()` Village (kind 1) case now calls
+  `VillageGenerator.generate(seed)` first, falling back to the old fixed `wallBox`-loop shape
+  only if the generator throws or the three `Omega*` scripts aren't loaded. This is the actual
+  honest-fallback code path §3a/§4 describe — it is no longer a placeholder for Village
+  specifically.
+- The gallery (`structures.html`/`structures-app.js`) gained a **"VIEW: CAPTURE" / "VIEW:
+  PROCEDURAL" toggle** (plus a "RE-ROLL LAYOUT" button in procedural mode) for the VILLAGE POI
+  card, deliberately **not** a silent replacement — see "Why a toggle, not a replacement" below.
+- **Not wired**: the live terrain viewer (`index.html`/`app.js`). `app.js` never called
+  `StructureBuilder.build` at all (confirmed by project-wide grep — it uses `realCellRecords`
+  capture data and `World2019.buildCellStructure`'s own, separate 2019-engine-zone system
+  instead); wiring a whole-village-at-once generator into that per-16-voxel-cell-at-a-time
+  pipeline is a larger, structurally different task, not attempted this pass. The three new
+  scripts are loaded in `index.html` for forward availability but nothing calls them there yet.
+
+### Why a toggle, not a replacement: what the real capture actually is
+
+The Village gallery view's first-priority source, `window.VILLAGE_VOXELS`
+(`web/js/village-voxels.bin.js`, 176,074 voxels), is not a placeholder at all — §12 already
+documents it as output literally captured by running the 0.2.5 DLL's own offline section
+generator against one real surveyed village (69 separate buildings, five multi-storey keeps).
+Investigating the "looks like a uniform grid of identical houses" complaint that motivated this
+whole section turned up a real, checkable explanation rather than a bug: analyzing the capture's
+own per-column roof data shows height varies continuously across a genuine 52-unit range (not
+flat), but **89% of all 12,825 roof columns share one exact RGB value**. That traces directly to
+`omegawalls.js`'s already-verified `styleFor(ax, ay, areaKind, tile)`: its style hash is keyed
+mostly on `ax,ay` — the 1024-unit **area** coordinate, constant across one whole captured
+village — with only the per-tile `variant` byte varying underneath it, so one real village
+legitimately tends toward one shared masonry/roof palette in the native algorithm too. The
+captured village's monotony is thus substantially a real, algorithm-level property of this one
+surveyed site, not fabricated or buggy — which is why this section adds the new generator as an
+**additional, clearly-labelled view** rather than overwriting or demoting real captured ground
+truth. Toggling to "VIEW: PROCEDURAL" and using "RE-ROLL LAYOUT" a few times shows markedly more
+per-building size/shape/roof-style variety than the one captured site (expected: each reroll
+samples a different `areaX,areaY`, so a different style hash, rather than being pinned to one
+site's single value) — screenshots and voxel/color-variety counts for several seeds are in
+`.opencode-findings/cwo-tgen-village-generator-wiring-2026-12-02.md`.
+
+### Honest residual caveats
+
+- No byte-exact comparison of the WIRED OUTPUT against the live DLL has been performed (§14's
+  own per-function verification stands; this section's contribution is the glue connecting
+  already-verified functions, which is new code).
+- The per-tile paint order/overlap resolution, the color-doubling, and the air/door sentinel
+  interpretation (above) are this integration's own reasonable choices, flagged as such in both
+  this doc and `village-generator.js`'s own header comment — not re-derived from a decompiled
+  driver.
+- A single `generate()` call can legitimately return no buildable tile for some seeds (an empty
+  lot-table roll) — surfaced honestly in the gallery UI ("this seed rolled an empty lot... try
+  RE-ROLL") rather than silently substituting unrelated placeholder content.
+
+Full detail: `.opencode-findings/cwo-tgen-village-generator-wiring-2026-12-02.md`.

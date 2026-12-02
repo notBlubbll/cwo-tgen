@@ -12,6 +12,13 @@
   let wireframeMode = false, autoRotate = false, showGrid = true, lightingMode = "studio";
   let activeIndex = 0, filterFamily = "all", filterText = "";
   const orbit = { theta: 0.65, phi: 1.05, radius: 14, targetRadius: 14, targetTheta: 0.65, targetPhi: 1.05, y: 1, targetY: 1 };
+  // VILLAGE (selector 1) has two honest, distinct sources, not one -- see village-generator.js
+  // header and docs/STRUCTURES.md §14/§15. "capture" (default) is the real 176k-voxel store
+  // captured by literally running the 0.2.5 DLL's own section generator on one surveyed site
+  // (docs/STRUCTURES.md §12). "procedural" is the freshly-ported writeVillageLots +
+  // buildPrimaryColumn chain run from a seed, with no single real site behind it. Neither
+  // supersedes the other -- this is a toggle, not a replacement.
+  let villageViewMode = "capture", villageSeedOffset = 0;
 
   const S = window.Structures;
   const P = window.Places2019;
@@ -225,6 +232,16 @@
     disposeModel();
     modelRoot = new THREE.Group();
 
+    const modeBtn = document.getElementById("btn-village-mode"), rerollBtn = document.getElementById("btn-village-reroll");
+    if (selector === 1 && window.VillageGenerator) {
+      modeBtn.style.display = "";
+      modeBtn.textContent = villageViewMode === "capture" ? "VIEW: CAPTURE" : "VIEW: PROCEDURAL";
+      rerollBtn.style.display = villageViewMode === "procedural" ? "" : "none";
+    } else {
+      modeBtn.style.display = "none";
+      rerollBtn.style.display = "none";
+    }
+
     const sites = sitesFor(selector);
     const colorHex = S.familyColor(selector);
     let w, d, name, footprintLabel, seed;
@@ -239,10 +256,27 @@
     // Use the native placement/terrain support when loaded. The survey is
     // 0.2.5-native; several geometry recipes below are still explicitly
     // illustrative because the exact 0.2.5 structure emitter is not yet ported.
-    const WD = window.World2019, SC = window.Scenery025, OW = window.OmegaWalls;
+    const WD = window.World2019, SC = window.Scenery025, OW = window.OmegaWalls, VG = window.VillageGenerator;
     let vox = null; // [{x,y,z,c}]
     const family = S.familyOf(selector);
-    if (selector === 1 && WD && P && OW) {
+    if (selector === 1 && villageViewMode === "procedural" && VG) {
+      // PROCEDURAL LAYOUT: web/js/village-generator.js wiring writeVillageLots (the ported
+      // 0.2.1-targeting real village/lot-layout decision chain) into buildPrimaryColumn (the
+      // ported real building-shell/roof/floor/stair painter) -- see that file's own header
+      // for exactly what is and isn't a decompiled port. No single real site backs this
+      // specific seed; it's the algorithm, not a capture. See the "VIEW: CAPTURE" toggle for
+      // the real captured site instead.
+      const real = VG.generate((seed >>> 0) + villageSeedOffset);
+      if (real) {
+        vox = real.voxels;
+        footprintLabel = `PROCEDURAL LAYOUT · writeVillageLots + buildPrimaryColumn (ported) · ` +
+          `${real.tileCount} building tiles · ${real.voxels.length.toLocaleString()} voxels · seed ${((seed >>> 0) + villageSeedOffset).toString(16)}`;
+        name = "Village (procedural layout, no real site)";
+      } else {
+        footprintLabel = `PROCEDURAL LAYOUT · this seed rolled an empty lot (no buildable tile) · try RE-ROLL`;
+        name = "Village (procedural layout — empty roll)";
+      }
+    } else if (selector === 1 && WD && P && OW) {
       // A village is a whole settlement, never a single house. First source:
       // the REAL 0.2.5 voxel store captured from the live DLL's own offline
       // section generation (FUN_1804d3ab0 chain, tests/voxel_columns025.py):
@@ -347,15 +381,20 @@
       // substitute a single house shell; keep the unsupported geometry explicit.
       vox = null;
     }
-    if (!vox && selector !== 15) {
+    const proceduralEmptyRoll = selector === 1 && villageViewMode === "procedural" && !vox;
+    if (!vox && selector !== 15 && !proceduralEmptyRoll) {
       // honest fallback (labelled): the real decision code isn't ported for this kind
       const rec = window.StructureBuilder.build(selector, w, d, seed, family);
       for (const [x, y, z, r, g, b] of rec.voxels) (vox = vox || []).push({ x, y, z, c: [r * 255, g * 255, b * 255] });
     }
     if (!vox) {
-      document.getElementById("info-footprint").textContent = `${footprintLabel} · native voxel emitter not yet decoded`;
+      document.getElementById("info-footprint").textContent = proceduralEmptyRoll
+        ? footprintLabel
+        : `${footprintLabel} · native voxel emitter not yet decoded`;
       document.getElementById("hud-title").textContent = english[0];
-      document.getElementById("hud-sub").textContent = `SELECTOR ${selector} · geometry not yet verified`;
+      document.getElementById("hud-sub").textContent = proceduralEmptyRoll
+        ? "SELECTOR 1 · PROCEDURAL LAYOUT · EMPTY ROLL -- PRESS RE-ROLL LAYOUT"
+        : `SELECTOR ${selector} · geometry not yet verified`;
       document.getElementById("info-selector").textContent = selector;
       document.getElementById("info-english").textContent = english.join(", ");
       document.getElementById("info-german").textContent = german.length ? german.join(", ") : "—";
@@ -501,6 +540,14 @@
       a.click();
     });
     document.getElementById("btn-reroll").addEventListener("click", rollName);
+    document.getElementById("btn-village-mode").addEventListener("click", () => {
+      villageViewMode = villageViewMode === "capture" ? "procedural" : "capture";
+      loadKind(activeIndex);
+    });
+    document.getElementById("btn-village-reroll").addEventListener("click", () => {
+      villageSeedOffset = (villageSeedOffset + 0x9e3779b9) >>> 0;
+      loadKind(activeIndex);
+    });
     document.getElementById("search").addEventListener("input", (e) => {
       filterText = e.target.value;
       renderList();
