@@ -547,7 +547,15 @@ chunk boundary at (0, z).
 4. FUN_1800e0a90 / FUN_1800e1d90 / FUN_180112d90 (macro/ridged variants):
    cores decoded (freqs 0.015/0.01/0.006, offsets 1883/873/431/983/4343,
    lane-adds 260/120, ridged max-combine, +128) but their callers/map roles
-   are not yet traced.
+   are not yet traced. **UPDATE 2026-12-02**: independently re-decompiled this
+   session (see §12) their duplicate-compiled twins (`FUN_1800e09a0`,
+   `FUN_1800e1ca0`, `FUN_180110110` — all exact-byte-size matches) and found
+   exact parameter-signature matches to the sibling `cubeworld3` project's
+   public `terrainEarthColor`/`terrainRockColor`/`terrainGrassColor` API
+   (5/8/9-parameter shapes matching exactly) — strong evidence these three are
+   grass/earth/rock COLOUR functions, not generic "noise variants", though
+   still not 100%-settled since the actual callers were not traced either
+   this pass or the original one. See §12 for full detail.
 5. DLL sha note: RESOLVED — the file at `game-lib/releases/c5c08b24…/` hashes
    `574fe21baa2bce757832de126ed57941c45433ee96fced25ee6d7023b75c8f17`, which is
    exactly the extractor's canonical `AVX` sha (the directory name is a stale
@@ -556,3 +564,68 @@ chunk boundary at (0, z).
 6. Flag-bit nuance: reverted lake records (`k=19`) carry one bump bit in the
    live DLL (one observed carries 3) while the decompiled C flow reads as if
    the bump precedes the revert; reproduced as flags=1, tolerated 2/529.
+
+## 12. Instance A / Instance B — the binary ships two complete, independently-compiled copies of this entire pipeline (2026-12-02)
+
+While independently re-verifying a sibling reverse-engineering project's claims (`cubeworld3`,
+`C:\Users\User\Desktop\EXPERIMENTS\CWO-BUILD\Infinite-Cubes\cubeworld3\` — see
+`docs/STRUCTURES.md` §14 for the full settlement/wall/building context), this session discovered
+and confirmed a genuine architectural fact: **the 0.2.5 binary contains at least two
+near-complete, independently-compiled copies of the entire noise-core → tile-evaluator →
+POI-placer cluster documented in §1-§7 above**, each with its own private per-thread
+gradient/permutation-table TLS instance. This was proven, not assumed, by directly reading both
+instances' decompiled bodies and confirming neither ever calls into the other's functions:
+
+| Role | "Instance A" (what `cubeworld3` cites) | "Instance B" (§1-§7 above, 529/529-verified) |
+|---|---|---|
+| Simplex core | `FUN_1800e2760` (own TLS: `DAT_18057f738`/`fc58`/`fd58`/`ff58`) | `FUN_1800e2850` (own TLS: `DAT_18059bb38`/`bc58`/`c058`) |
+| Base tile evaluator | `FUN_1801122c0` (7918 B, exact size match) | `FUN_180114f70` (§3) |
+| POI placer | `FUN_180353b60` (28,084 B, exact size match, shares salt `0xc4dffe0a` at the Phase 6→7 hinge) | `FUN_18022f2d0` (§7) |
+| Grass colour | `FUN_180110110` (2720 B, exact size match) | `FUN_180112d90` (gap note 4, §11) |
+| Earth colour | `FUN_1800e09a0` (4857 B, exact size match) | `FUN_1800e0a90` (gap note 4, §11) |
+| Rock colour | `FUN_1800e1ca0` (2740 B, exact size match) | `FUN_1800e1d90` (gap note 4, §11) |
+
+This retroactively explains §1's own finding that the identical 256-byte `STOCK_A18` permutation
+table was independently byte-verified present at **15 separate `.rdata` locations** — not a
+one-off, but systemic duplicate compilation extending all the way up through the POI placer, not
+just the noise leaf. Neither citation (`cubeworld3`'s Instance A address, or this project's own
+Instance B address) was "wrong" — both are genuinely, independently valid implementations of the
+identical algorithm, compiled twice into the same binary.
+
+### Five genuinely new functions (no prior decompile existed anywhere in the corpus)
+
+Beyond the duplicate-twin confirmations above, this pass also independently decompiled and
+confirmed five functions that are real, new ground truth — not twins of anything already in this
+document — closing part of the "land colouring is a height-banded tuned placeholder" gap this
+project has carried since its creation (`web/js/tgen.js` today implements **zero**
+grass/earth/rock/substrate colour selection or `CoverageMask`-weighted blending):
+
+- **`FUN_18035dd30`** ("snapped mountain weights", 2753 B): a 4×4-cell windowed scan recognizing
+  tile classes 6 (raised hill), `0xe` (FEATURE), `0x13` (reverted lake), 1 (plain land) — the
+  classes §3 Stage E/F already name — shaped into a `powf()`-curved mountain/hill smoothing kernel.
+- **`FUN_18010f140`** ("common height gather", 2647 B): a squared-overlap-area-weighted scan over
+  the same 0x18-byte tile/POI record array §7 documents, reading the `+0xd` shape/clear byte and
+  the `+0x12` occupancy/type byte exactly as §7's record table already specifies. Independently
+  confirmed to be the SAME address `cubeworld3/tests/terrain_oracle.cpp:74`'s own comment cites
+  ("calls donor `18010f140` on the gathered 6x6 record window") — this project's fresh decompile
+  and that sibling project's oracle-test comment agree verbatim.
+- **`FUN_18031c470`** ("climate gather", 982 B): a sibling windowed scan reading tile-record `+0`
+  and a `+0x14` flag bit (`0x40`), building a 4-channel accumulator — plausibly temperature/
+  humidity, callers not traced to confirm which channel lands where.
+- **`FUN_18031c860`** ("elevation-offset gather", 784 B) — **the cleanest confirmation of this
+  entire pass**: reads tile-record byte `+0xc` weighted by squared overlap area, divides by total
+  weight. This is a word-for-word, independently-reproduced match of `cubeworld3`'s own
+  `OmegaTerrain.h` doc comment on `Column::elevationOffset`: *"weighted byte at donor tile record
+  +0x0c"* — exact byte offset, exact operation, no ambiguity.
+- **`FUN_1800e0710`** ("substrate selector", 650 B): calls both earth (`FUN_1800e09a0`) and rock
+  (`FUN_1800e1ca0`) colour functions above and blends their outputs by a depth/threshold ratio,
+  writing a classification byte — the literal shape of a material dispatcher choosing earth vs.
+  rock (or blending) by depth, strengthening the "these are colour functions" reading.
+- **`FUN_1804b6390`** ("coverage weight", 590 B, already cross-referenced by its own address in
+  `cubeworld3`'s `OmegaTerrain.h`): confirmed, exactly, to read a 64-entry/8-byte-stride bitmask
+  struct with `originX`/`originY` fields matching `CoverageMask` byte-for-byte, computing a
+  squared-overlap weighted average — the other airtight, unambiguous confirmation of this pass.
+
+None of these six are yet ported into `web/js/tgen.js` — this is independently-verified real
+ground truth ready to be ported, not yet wired into the live generator. Full line-level evidence
+for every address above: `.opencode-findings/cwo-tgen-terrain-feeder-rva-verification-2026-12-02.md`.

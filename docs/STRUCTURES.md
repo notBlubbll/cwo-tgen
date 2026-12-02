@@ -711,12 +711,39 @@ viewer's minimap.
    A pre-existing full decompile was read and analysed this session (134 cases → 90 code paths;
    the dominant path, two thirds of the function, is a shared tail that computes a transform and
    calls a traced object-pool allocator). This is real, substantive progress over "not decompiled
-   at all" — but **which exact fixture each of the 90 paths places, and where the wall/floor/roof
-   voxel shell is actually decided, remain open** (the evidence points away from this function
-   being that, toward it being fixture/prop placement instead — see §3a's hypothesis about the
-   ordinary terrain/column generator). The main and gallery viewers draw an honestly-labelled
-   representative reconstruction (§4, `web/js/structure-builder.js`), not real decompiled
-   layouts, because of this remaining gap.
+   at all" — but **which exact fixture each of the 90 paths places** remains open (the evidence
+   points to this function being fixture/prop placement, not wall geometry — see §3a).
+
+   **UPDATE 2026-12-02 — the other half of this item, "where the wall/floor/roof voxel shell is
+   actually decided", is now RESOLVED, independently.** §3a's hypothesis ("most likely folded
+   into the ordinary terrain/column generator") is confirmed, with the exact mechanism
+   identified: a sibling reverse-engineering project (`cubeworld3`,
+   `C:\Users\User\Desktop\EXPERIMENTS\CWO-BUILD\Infinite-Cubes\cubeworld3\` — a real, substantial,
+   oracle-tested reimplementation, not a fabrication) had already recovered this system from the
+   real binary; this session independently re-decompiled 28 of its cited addresses directly
+   against this project's own canonical 0.2.5 `cubeworld-avx2.dll` and confirmed essentially all
+   of it (18 full matches, 9 partial matches with precisely-scoped caveats, 1 corrected
+   mislabeling, **zero contradictions**). The confirmed chain: the real per-tile architecture
+   dispatcher is **`FUN_1800f4c60`** (`buildPrimaryColumn`, 21,843 bytes — a completely separate
+   function and system from the fixture dispatch `0x1800ad9d0` discussed above), which composes
+   the masonry shell (`0x18010d0d0`/`0x1800e7850`), roof (`0x1800fb8a0`/`0x1800e8030`/
+   `0x1800e85c0`), floor, chimney, inter-room passages (`0x1800fb0d0`/`0x180108660`) and stair
+   flights for every `isPrimaryBuilding` tile kind; wall/tower pieces are placed by a parallel
+   system (`addPlan`/`planArea`: `0x1803628c0`/`0x18035a9c0`/`0x180361770`/`0x1803710d0`/
+   `0x1803727a0`/`0x180371340`, already independently ported as `web/js/omegawalls.js`, now
+   re-verified); and which tile gets which kind at all is decided by the settlement area-pass
+   dispatcher `0x18035bb20` → `primarySite` (`0x180374650`) → either `writeVillageLots`
+   (`0x18034da40`) for villages or the wall system above for walled kinds. **This is NOT part of
+   `0x1800ad9d0`'s fixture dispatch — it is this separate, now-confirmed column-painter chain.**
+   Full detail: §14 below and `.opencode-findings/cwo-tgen-wall-rva-verification-2026-12-02.md`,
+   `cwo-tgen-building-rva-verification-2026-12-02.md`,
+   `cwo-tgen-settlement-rva-verification-2026-12-02.md`,
+   `cwo-tgen-terrain-feeder-rva-verification-2026-12-02.md`, and the synthesis in
+   `cwo-tgen-full-port-roadmap-2026-12-02.md`. **Not yet ported into `web/js/` as a live
+   generator** (porting is the next phase, in progress) — the viewer still draws the honest
+   representative reconstruction (§4) for now. The analysis of `0x1800ad9d0` itself above remains
+   accurate and is a genuinely separate, still-open question (small-fixture placement, not the
+   building shell).
 2. **The fixture-slot writer is unidentified** (candidate `FUN_1800a9d70`) — needs either a
    zone-stream deserializer trace or a live read while standing at a known site.
 3. **`FUN_1800df240`** (what `FUN_1800d5690` forwards its computed transform to) has not been
@@ -1191,3 +1218,140 @@ UNRESOLVED/UNCERTAIN sections, not overclaimed beyond them):
   corpus** (`cwo-tgen-orchestrator-spec.md` UNRESOLVED #1), and ~45 of its ~72 direct callees
   have no standalone decompile at all — their roles above are argument-shape inferences, not
   reads (same spec, §7 #4).
+
+---
+
+## 14. The settlement/wall/building column-painter chain — independently re-verified against the real 0.2.5 binary (2026-12-02)
+
+### Why this section exists
+
+A sibling reverse-engineering project, `cubeworld3`
+(`C:\Users\User\Desktop\EXPERIMENTS\CWO-BUILD\Infinite-Cubes\cubeworld3\`, described by its own
+README as "Omega content and rules on the Alpha engine", self-rated "~95% validated"), had
+already recovered — from the real binary, via disassembly and direct `ctypes` calls, not
+guesswork — a complete settlement/wall/building generation system covering ground this project's
+own `docs/TERRAIN_DECOMP.md`/`§13` above had not yet reached (house/village/wall placement and
+the masonry column painter). Two of this project's own existing JS files,
+`web/js/omegawalls.js` and `web/js/building-emitters-025.js`, already cited `cubeworld3` source
+in their header comments (confirmed genuinely real, not fabricated, this session). This section
+records an **independent** re-verification of that material: every cited address was
+re-decompiled, from scratch, directly against this project's own canonical binary
+(`cubeworld-avx2.dll` 0.2.5, SHA256 `574fe21baa2bce757832de126ed57941c45433ee96fced25ee6d7023b75c8f17`,
+image base `0x180000000`, Ghidra 11.4.3 project `cwo-v1143`), per this project's standing rule
+that only independently-checked facts count as verified. Note: `cubeworld3`'s settlement/room
+recovery (the `.inc` files, `OmegaHouseSites.cpp`, `OmegaVillage.cpp`) targets Omega **0.2.1**,
+not this project's canonical 0.2.5 — a different, earlier patch; every fact below was
+independently re-confirmed in 0.2.5 itself, but this version provenance is disclosed honestly
+rather than silently treated as equivalent.
+
+### The confirmed end-to-end chain
+
+```
+FUN_18035bb20 (areaPass, 7605 B) — the real settlement area-pass dispatcher, called per 1024-voxel area
+ ├── FUN_1801ef5b0 + FUN_180353b60     biome/noise pass (FUN_180353b60 is ALSO an Instance-A duplicate-
+ │                                      compiled twin of the POI placer FUN_18022f2d0 — see "Instance A/B" below)
+ ├── FUN_180374650 (primarySite)       candidate position (2 salts: 0xf935f0a2/0x52e81374) + suitability
+ │    └── FUN_18037a850                independent 22x22 height/elevation-offset survey (not yet independently
+ │                                      decompiled on its own this pass — queued)
+ ├── branch on primarySite's returned `kind`:
+ │    ├── kind==1 (village) → FUN_18034da40 (writeVillageLots)   22,816 B, confirmed the STRONGEST match
+ │    │                                                           of the whole session (exact 6-param
+ │    │                                                           signature, salts, per-quadrant literal
+ │    │                                                           offsets, table-modulo selection)
+ │    ├── kind==5 → a 15x15 "feature band" writer (+0x1b=5)
+ │    └── kind==2 → an averaging/field pass
+ ├── FUN_18035a9c0 (finalizeArea / "3x3 reserve square")   4225 B — unconditionally invoked; dispatches,
+ │    │                                                     by 3 independent salted-hash gates (courtyard
+ │    │                                                     32%, 2 wall passes 26% each):
+ │    ├── FUN_180360c50 (construction scheduler)           gated call immediately before the dispatch
+ │    ├── FUN_180361770 (courtyard layout)                 interior tag 0x20; ALSO (undocumented in
+ │    │                                                     cubeworld3/omegawalls.js) a real ~42-entry
+ │    │                                                     neighbour-doorway cross-reference system — a
+ │    │                                                     genuine, flagged gap, not yet ported
+ │    └── FUN_1803628c0 (addPlan)  x2 (one per wall pass)   candidate-rectangle search (26% gate, 128
+ │                                                          attempts, dry-minimum 510, relief<19), stamp,
+ │                                                          tower selection (cornerRoll<=59, salt
+ │                                                          0x63a9b619), 4th "extra tile" placement —
+ │                                                          EVERY constant in `OmegaWallLayout.cpp`'s
+ │                                                          `addPlan` confirmed verbatim
+ │         ├── FUN_1803710d0 (gate-select pre-pass)         cardinal wall + clear interior neighbour, nearest centre
+ │         ├── FUN_1803727a0 (Plan::faces)                  exposed cardinal faces
+ │         └── FUN_180371340 (Plan::direction)               + closes inside corners (constants 10/9/6/5)
+ └── if suitable && village: FUN_1803791a0 (finish village records)   family-scoped scan, road-bit +
+                                                                        elevation regrade ("connect roads")
+
+Per-voxel colour, for a ruined wall/tower tile:
+  FUN_1801149a0 (ruinLimit)       noise(7,17)*3 + noise(24,0)*64 - 18, floor — EXACT formula match
+  FUN_1800e6af0 (wallStoneRGB + wall/tower piece builder)   masonry-base fragment confirmed exact; the
+                                   function is actually a much larger piece-geometry builder that also
+                                   calls FUN_1800e7850/FUN_1800e8030/FUN_1800e85c0 — THE SAME roof/
+                                   battlement helpers buildPrimaryColumn uses (confirmed real cross-
+                                   subsystem code sharing, not a citation conflict)
+  FUN_180114e20 case 5 (brick highlight)   bx/by/h%5==0/max(0,roll%80-40) formula confirmed exact
+
+Per-tile masonry/roof/floor column, for every `isPrimaryBuilding` kind (1,3,6,7,8,9,14,15,16,20,21,
+22,23,24,28 — confirmed real dispatch table, `omega_structure_samples.py`'s `BUILDERS` dict):
+  FUN_1800f4c60 (buildPrimaryColumn)   21,843 B — the umbrella entry, confirmed by its own direct calls
+    to 6 of the other 8 addresses below, plus inlined chimney() (salt 0x4fef216e found inline) and
+    inlined exterior() (a 4-call loop to FUN_1800eaf90 found inline) — NOT "roleSign" as an earlier
+    task description in this project's own working notes mislabeled it
+  ├── FUN_18010d0d0   "write once, stop on solid" — confirmed, but really a general masonry-rectangle
+  │                     writer SHARED with the wall system (also calls ruinLimit/brick-highlight above)
+  ├── FUN_1800e7850   per-storey interior air-fill loop — confirmed exact, Frame::floorZ algebra proven
+  ├── FUN_1800fb8a0   pitched-roof fill — confirmed exact (style-7/9 eave gate, connected-neighbour mask 0x11f9c7ea)
+  ├── FUN_1800e8030   single covering roof course — confirmed exact (eaves[] table, mode-select, seed+0x26ad)
+  ├── FUN_1800e85c0   battlements — confirmed exact (style gate, 0x11f9c7ea reused, delegates to the
+  │                     shared rectangle writer)
+  └── FUN_1800fb0d0 + FUN_180108660   inter-room passage — confirmed exact on the two-pass/4-side shape
+                        and the 0xe3830/0x7ca bitmasks; ONE precisely-located open discrepancy in a
+                        castle-equivalence test (not yet resolved — see "still open" below)
+```
+
+### The Instance A / Instance B duplicate-compiled cluster (new architectural fact)
+
+The 0.2.5 binary contains **at least two complete, independently-compiled copies** of the entire
+noise-core → tile-evaluator → POI-placer cluster, each with its own private per-thread
+gradient/permutation-table state (proven, not assumed, by reading both instances' TLS lazy-init
+blocks and confirming neither instance ever calls into the other's functions). "Instance A" is
+the cluster `cubeworld3` happened to cite (`FUN_1800e2760`/`FUN_1801122c0`/`FUN_180353b60`/
+`FUN_180110110`/`FUN_1800e09a0`/`FUN_1800e1ca0`); "Instance B" is this project's own,
+already-529/529-live-DLL-verified pipeline (`FUN_1800e2850`/`FUN_180114f70`/`FUN_18022f2d0`/
+`FUN_1800e0a90`/`FUN_1800e1d90`/`FUN_180112d90`). This retroactively explains why
+`docs/TERRAIN_PIPELINE.md` already found the identical 256-byte permutation table at **15**
+separate `.rdata` locations — confirmed now to be systemic duplication, not a fluke, extending
+all the way up through the POI placer (`FUN_180353b60` is an exact 28,084-byte size match to
+`FUN_18022f2d0`, sharing the unique salt `0xc4dffe0a` at the same Phase-6→7 hinge). Practical
+upshot for `docs/TERRAIN_DECOMP.md` §11 gap note 4: `FUN_1800e0a90`/`FUN_1800e1d90`/
+`FUN_180112d90` ("macro/ridged variants, role not traced") are now strongly evidenced — via
+exact parameter-signature matches to `cubeworld3`'s public `OmegaTerrain.h` API — to be this
+project's own Instance-B grass/earth/rock colour functions, not generic noise variants; not
+100%-settled since their actual callers weren't traced this pass.
+
+### Still open (precisely scoped, not glossed over)
+
+1. **Courtyard doorway system** (`FUN_180361770`'s ~42-entry neighbour cross-reference) has zero
+   JS/cpp equivalent — courtyards currently render as leveled-but-gateless ground.
+2. **`wallStoneRGB`'s final 3-lane `/2` RGB pack** was not traced end-to-end through
+   `FUN_18010ebd0`/`FUN_1800e92b0`.
+3. **`roleSign`'s real native address is unidentified** — `0x1800f4c60` is confirmed to be
+   `buildPrimaryColumn`, not `roleSign`.
+4. **`FUN_180370f50`'s "house-site FIRST-choice" label** rests only on a 0.2.1 prose citation, not
+   a `cubeworld3` source function — its callers were not traced to confirm the semantic role.
+5. **The earth/rock colour "open tension"**: conflicting prior framings ("per-tile heights"/
+   "cave/detail layer" vs. "colour selector") for `FUN_1800e09a0`/`FUN_1800e1ca0` and their
+   Instance-B twins — not settled without tracing actual callers.
+6. **`FUN_1802390b0`'s current function boundary** is absorbed into an unrelated Vulkan-descriptor
+   function in the `cwo-v1143` project, blocking independent confirmation of its claimed twin
+   relationship with `FUN_18035d940`.
+
+A follow-up pass (decompiling the remaining building-dispatch addresses, the ~40-function
+room/road/link family, and specifically targeting items 1-6 above) was launched the same day
+this section was written; check `.opencode-findings/` for a dated follow-up before assuming the
+list above is still current.
+
+### Source findings (full citations, line-level evidence)
+
+`.opencode-findings/cwo-tgen-full-port-roadmap-2026-12-02.md` (overall roadmap + synthesis),
+`cwo-tgen-wall-rva-verification-2026-12-02.md` (10 addresses), `cwo-tgen-building-rva-verification-2026-12-02.md`
+(9 addresses), `cwo-tgen-settlement-rva-verification-2026-12-02.md` (6 addresses),
+`cwo-tgen-terrain-feeder-rva-verification-2026-12-02.md` (13 addresses).
