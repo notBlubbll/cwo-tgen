@@ -275,9 +275,23 @@
     const okey = (x, y, z) => x + "|" + y + "|" + z;
     const raw = [];
     const gyBase = 0;
-    for (let j = 0; j < BPZ; j++) for (let i = 0; i < BPZ; i++) {
+    // BUG FIX (2026-12-02): one feature tile is 16x16 voxels (tx=floor(x/16)), so
+    // featureAt() correctly returns the SAME feature for every (i,j) inside that
+    // whole tile — but this loop used to query/stamp it once PER VOXEL (up to 256
+    // times for one tile), each stamp offset by that voxel's own (i,j). That drew up
+    // to 256 overlapping, diagonally-smeared copies of the same rock/tree shape per
+    // feature instead of one, producing a tall banded "tower" artifact. Fix: iterate
+    // per TILE (step 16, not 1) and stamp once at the tile's own centre voxel — the
+    // real game's own "cell-centre anchor" convention this project already documents
+    // (docs/TERRAIN_DECOMP.md §7c: "cellX*BlocksPerCell + 8, verbatim").
+    const seenTiles = new Set();
+    for (let tj = 0; tj < BPZ; tj += 16) for (let ti = 0; ti < BPZ; ti += 16) {
+      const i = ti + 8, j = tj + 8;
       const f = T.featureAt(ox + i + 0.5, oz + j + 0.5);
       if (!f) continue;
+      const tkey = f.tx + "," + f.tz;
+      if (seenTiles.has(tkey)) continue; // defensive: never stamp the same tile twice
+      seenTiles.add(tkey);
       const clim = window.World2019 ? window.World2019.sampleAt(ox + i, oz + j) : null;
       const temp = clim ? clim.temperature : 0.5, hum = clim ? clim.humidity : 0.5;
       const rk = (f.kind === "rock" ? "r" : "t") + Math.round(temp * 10) + Math.round(hum * 10) + Math.round((f.top - f.base) / 8);
