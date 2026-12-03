@@ -375,7 +375,22 @@
     return r * r * (3 - 2 * r);
   }
 
-  // ---- FUN_18045b110 (RVA 0x471020 in 0.2.5): 3x3-tile height blend ----
+  // ---- per-column height/class blend (0.2.5-confirmed at ALGORITHM level; address CORRECTED) ----
+  // The old header "FUN_18045b110 (RVA 0x471020 in 0.2.5)" was WRONG: 0x471020 is an interior
+  // point of FUN_180470790, a colour-table generator, not a height sampler (erratum
+  // 2026-12-03, docs/TERRAIN_PIPELINE.md Stage 12). The REAL 0.2.5 blend is the biome/weight
+  // aggregate FUN_180111db0 (engine copy; 31 call sites) and its byte-equivalent twin
+  // FUN_1804cb910, plus waterFactor FUN_1804d1d10 (docs/TERRAIN_DECOMP.md §13.3). Read from
+  // that decompile: window = 16-voxel cells, +-16 voxels, at the warp position; w = ((ovX*ovZ)/2^40)^2;
+  // k = 8 for water ((kind&0xfe)==2) or class in [3,24] or {1,32}, else 1;
+  // baseH = sum(w*b6)/sum(w) + sum(w*k*h)/sum(w*k);
+  // water rescale t = min(1, wf*0.16 + s), non-water *= (1-t)/(1-s);
+  // zone pick (first zone with share > 0.5): ramp = min(1,(share-0.5)*10),
+  // h = baseH + (ramp*0.75 + 0.25)*(zoneH/zoneW).
+  // waterFactor FUN_1804d1d10: recursive diagonal-parity test on water-kind cells,
+  // r = 1 - sqrt(dx^2+dz^2)/8, wf = r*r*(3-2*r).
+  // b110/waterFactor below implement this same machinery; a line-by-line diff against the
+  // decompile has NOT been done -- treat as "algorithm confirmed, line-level check pending".
   const _cw = new Float64Array(8), _tw = new Float64Array(16), _tr = new Array(16);
   const _W = [0, 0, 0, 0, 0], _H = [0, 0, 0, 0, 0], _S = [0, 0, 0, 0, 0], _L = [0, 0, 0, 0, 0];
   function b110(x, z) {

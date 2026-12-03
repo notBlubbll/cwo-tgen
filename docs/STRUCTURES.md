@@ -1661,7 +1661,13 @@ callers of FUN_18022f120 (per-tile dispatcher)                              6 di
    FUN_1804a1ce0 ×2     the WORLD-MAP tile baker, filling the POI cache on a miss (mode 0; see 16.2)
    sub_180159ee0 ×1, sub_18039ce30 ×1   game-loop / console-command handlers (the in-game `seed` path)
 callers of FUN_1804d3ab0 (section generator)                                2 direct sites
-   both inside FUN_1803768c0 ("drawNeighborLinks") at 0x180376163 / 0x180376243
+   both are standalone MSVC lambda-invoke THUNKS (not inside any named function):
+   0x180376163 = `e9 48 d9 15 00` and 0x180376243 = `e9 68 d8 15 00` — tail `jmp FUN_1804d3ab0`,
+   each preceded by `mov rdx,[rcx+..]; mov rcx,rax`. No .pdata owner, no static reference to either
+   thunk anywhere in the image → reached through runtime-initialised function pointers (thread-pool
+   task pair capturing World*, sector cache*, chunk_x, chunk_y). An earlier version of this line
+   said "inside FUN_1803768c0 (drawNeighborLinks)" — WRONG: that function begins 2,381 / 2,157 bytes
+   later and its decompile never references the orchestrator.
 FUN_18022f120 ──► FUN_180114f70 (base evaluator), FUN_1802012e0 ×2 (3×3 region context),
                   FUN_18022f2d0 ×2 (POI placer), FUN_180236130 (finalizer), FUN_180237280 (ordinary filler)
 FUN_180237280 ──► FUN_18024f9b0 (sizer), FUN_1802517f0 (plan recorder), FUN_18025a040 (stamp),
@@ -1669,7 +1675,7 @@ FUN_180237280 ──► FUN_18024f9b0 (sizer), FUN_1802517f0 (plan recorder), FU
 ```
 
 Two earlier claims are corrected by this: the orchestrator spec's "no caller for `FUN_1804d3ab0`
-exists anywhere" (it is called twice from `FUN_1803768c0`), and every "zero callers" result for the
+exists anywhere" (two anonymous task thunks call it — see above), and every "zero callers" result for the
 Instance-B functions (those were obtained from the 0.2.1 project, which does not contain them).
 `FUN_180114f70` has **53** direct call sites across 21 functions and `FUN_1800e2850` has **86** across 17.
 
@@ -1729,16 +1735,224 @@ now decompiled (`re\decomp\FUN_180368d60.condensed.c`, `FUN_1803686c0.condensed.
 Four direct callers on 0.2.5: the band builder `FUN_18036c220+0x890` and the capped-fill builder
 `FUN_18036ae60+0x923`, which use the result as a **voxel-inclusion test** (this is the silhouette that
 §12 could not determine), and two sites in the map baker, which use it only to shade a map pixel so
-the icon matches the built landmark. **Still open:** which building kind selects which predicate.
-The map path selects on record byte `+0xe == 9` → `FUN_180368d60`, otherwise `FUN_1803686c0`;
-§12's "kinds 8/11 → the first, kind 9 → the second" does not match that, and the builders' own
-kind-switches must be decompiled to settle it.
+the icon matches the built landmark.
 
-### 16.4 Still open after this pass
+**Kind → predicate mapping (settled 2026-12-03 by the consumer's loop bounds; all twelve `.rdata`
+constants re-read from the DLL):**
+- `FUN_1803686c0` → **kinds 8/11** (called only from `FUN_18036ae60`, the band builder):
+  `((y−baseY)/ry + 0.5·n1)² + ((x−cx)/rx + 0.25·n3)² + ((z−cz)/rz + 0.25·n2)² ≤ 1` — a
+  **3-D noise-perturbed ellipsoid**; three domain-warped simplex samples at frequency `0.075`.
+- `FUN_180368d60` → **kind 9** (called only from `FUN_18036c220`, the capped-fill builder):
+  `max(0, clamp(dy + 0.5·n1, −1, 1)³)² + (dx + 0.35·n3)² + (dz + 0.35·n2)² ≤ 1` — the cubed and
+  clamped vertical term makes it **flat-bottomed with a domed top**, which is the "capped fill";
+  frequency `0.085`.
+- The consumer iterates the full bounding box `cx±rx, cz±rz, baseY±2·ry`, keeps the cells that
+  pass, and subtracts the terrain height before stamping (shape ∩ terrain).
+- Constants: `DAT_1804fb290`=1.0, `DAT_1804fb6e8`=0.5, `DAT_1804fe530`=0.25, `DAT_1804fe9c4`=0.35,
+  `DAT_1804fb3c0`=−1.0, `DAT_180513250`=0.075, `DAT_1805271f0`=0.085, domain offsets 4374 / 9898 /
+  7665 / 3432 / 65465.
 
-- Every "Instance-A" settlement address in §14 is still a 0.2.1 address; re-anchoring into 0.2.5 is
-  in progress (masked-instruction pattern match per function — the delta is not constant).
+This closes the gap for the **orchestrator's** three landmark builders only. It does **not** apply to
+`constructFamily`'s site builders, which are different functions: the site builder for kinds 11/12
+(`FUN_180243760`) contains the two interior blocks `0x180243a10` / `0x1802440b0` that a masked-pattern
+re-anchor produced for the 0.2.1 predicate addresses. Those blocks are *not* function entries (no
+padding, no `.pdata` range, zero callers) and they stamp a 2-5-cell cluster rather than test a
+silhouette — an earlier re-anchoring note that called them "the real predicates" is withdrawn.
+
+### 16.4 The 0.2.1 → 0.2.5 re-anchoring table (§14's addresses, resolved)
+
+Every "Instance-A" address in §14 has now been mapped to its 0.2.5 function by masked-instruction
+pattern matching (24 of 26 unique at the strictest 16-instruction window). The two naming layers —
+`cubeworld3`'s role names from 0.2.1 and this project's behaviour names from 0.2.5 — are the **same
+functions**:
+
+| §14 / cubeworld3 name (0.2.1 addr) | 0.2.5 function | this project's older label |
+|---|---|---|
+| areaPass (`0x35bb20`) | `FUN_180237280` | "ordinary tile filler" |
+| naturalSurvey (`0x353b60`) | `FUN_18022f2d0` | "the POI placer" |
+| finalizeArea (`0x35a9c0`) | `FUN_180236130` | "finalizer" |
+| primarySite (`0x374650`) | `FUN_18024f9b0` | "ordinary-structure sizer" |
+| heightSurvey (`0x37a850`) | `FUN_180255be0` | flatness + emptiness validator (21×21: `maxLEVEL − minLEVEL < 41`, `Σ TYPE < 2420`) |
+| undergroundTemple (`0x375440`) | `FUN_1802507a0` | "detail wrapper" |
+| constructFamily (`0x364340`) | `FUN_18023f690` | kind dispatcher (literal `switch` on POI kind) |
+| scheduleConstruction (`0x360c50`) | `FUN_18023bfa0` | settlement planner (calls `constructFamily` from 12 sites) |
+| courtyard (`0x361770`) | `FUN_18023cac0` | kind-`0x20` room stamper |
+| enclosure / addPlan (`0x3628c0`) | `FUN_18023dc10` | kinds `0x21`/`0x22` room stamper |
+| freeSquare (`0x36f1e0`) | `FUN_18024a530` | 3×3-clear validator |
+| detailSupport (`0x372bf0`) | `FUN_18024df50` | site validator |
+| siteDistance (`0x370ae0`) | `FUN_18024be30` | simplex caller |
+| warpedTile (`0x374c80`) | `FUN_18024ffe0` | — |
+| assignVillageRoles (`0x3791a0`) | `FUN_180254500` | "path strokes + corridors" — a misnomer: see below |
+| assignRole (`0x38fc60`) | `FUN_18026aff0` | street-end direction stamp |
+| roleNeighbors (`0x38f890`) | `FUN_18026ac20` | — |
+| **writeVillageLots** (`0x34da40`) | **`FUN_1801b3e10`** | "wall-layout resolver, 27 KB, biggest remaining body" |
+| buildPrimaryColumn (`0x0f4c60`) | `FUN_1800f5a10` | — |
+| sampleRegion (`0x1122c0`) | `FUN_180114f70` | base tile evaluator (matches `tgen.js`) |
+| regionStyle (`0x1141b0`) | `FUN_180116e60` | door-keeper (ported in `world2019.js`) |
+| beginSurvey (`0x1ef5b0`) | `FUN_1802012e0` | 3×3 region context |
+
+The delta is block-dependent (`0x35xxxx-0x38xxxx` → −0x124890…−0x124cb0; `0x0exxxx-0x11xxxx` →
++0xdb0…+0x2cb0), so each function must be re-anchored individually. Evidence:
+`.opencode-findings/cwo-tgen-reanchor-unification-2026-12-03.md`,
+`cwo-tgen-settlement-temple-decompile-2026-12-03.md`, `cwo-tgen-writevillagelots-twin-2026-12-03.md`.
+
+Two results deserve emphasis:
+
+- **`FUN_1801b3e10` is `writeVillageLots`.** It was identified by its two signature salts
+  (`0x2f72b049`, `0x9edcbf47`) appearing together in exactly four functions, and by the 17-entry lot
+  table found byte-identical at four `.rdata` addresses (`0x1805104b0`, `0x18052b8e0`, `0x180531960`,
+  `0x180533760`) — the same array `web/js/omegavillage.js` hard-codes. It has exactly one caller,
+  `FUN_180237280` (areaPass), as `OmegaTempleRooms.cpp`'s `runAreaPasses → townLots` on `kind==1`
+  predicts. So the village generator of §15 is confirmed present in 0.2.5 by salts, table and caller
+  topology (a line-level diff of the 27 KB body against the 0.2.1-derived port is still outstanding).
+  The three extra copies (`FUN_18039ef00`, `FUN_1804c3a70`, `FUN_1804ddc90`) have no direct callers.
+- **`assignVillageRoles` is a misnomer.** `FUN_180254500` never writes the kind byte; it lays out
+  **streets**: it finds this village's lot cells (`+0x1b==1 && +0x1c==villageId`), stamps a ring road
+  on the bounding-box rim, and lays up to two streets more than 5 cells apart, then stamps a
+  direction at each street end. The name is inherited from the 0.2.1 transcript.
+
+### 16.5 Still open after this pass
+
+- **Where village lot cells get their building kinds** (shops/inn = kinds 5-9, houses/towers = 20-24)
+  is still unlocated. Every `+0x1b` stamper read so far targets *free* cells or already-stamped lot
+  cells and is gated on the area kind, not on village membership; neither `FUN_180254500` nor
+  `writeVillageLots`' known writes do it. The likeliest home is a pass after `FUN_180254500` on the
+  village branch of `FUN_180237280`. This is the real remaining question behind "why do villages look
+  the way they do".
+- A line-level diff of `omegavillage.js` against the 0.2.5 body of `FUN_1801b3e10`.
+- The kind-8 site builder `FUN_180241470` has 28 stamps against a 42-cell footprint gate — unreconciled.
 - The map baker's ~6,100-line relief bake was sampled, not read linearly, and its mesh-upload callees
   (`FUN_1804b1b80`, `FUN_1802997b0`, `FUN_18027dec0`) were not opened.
-- The "class accumulation" and "combine/weight map" *algorithms* are confirmed identical between
-  their two copies but are not themselves transcribed line-by-line here.
+- About 25 of the section generator's largest prop emitters were decompiled but read only at
+  call-graph level, and the *meaning* of the per-cell class bytes is still inferred from usage.
+  (**Transcribed 2026-12-03, later the same day:** the full formulas — kernel
+  `w = ((ovX·ovZ)/2⁴⁰)²`, `k = 8` rule, `baseH`, water rescale `t = min(1, wf·0.16 + s)`, zone pick
+  `h = baseH + (ramp·0.75 + 0.25)·(zoneH/zoneW)`, and `waterFactor` `wf = r²·(3−2r)`,
+  `r = 1 − √(dx²+dz²)/8` — are in `docs/TERRAIN_DECOMP.md` §13.3, read from the twin `FUN_1804cb910`
+  with every constant re-verified.)
+
+---
+
+## 17. How a structure's footprint is actually stamped (2026-12-03, real 0.2.5 build)
+
+§16.1 shows *who calls whom*. This section is the *what*: the record bytes each stage writes. All
+addresses are genuine 0.2.5 entries in `re\ghidra-proj\cwo025`; every claim was read from a 0.2.5
+decompile in `re\decomp\`. Verified summaries with line citations:
+`.opencode-findings/cwo-tgen-poi-stamping-batch-verified-2026-12-03.md`,
+`cwo-tgen-settlement-batch-verified-2026-12-03.md`, `cwo-tgen-village-roles-batch-verified-2026-12-03.md`,
+`cwo-tgen-reanchor-unification-2026-12-03.md`, `cwo-tgen-writevillagelots-twin-2026-12-03.md`.
+
+### 17.1 One system, two naming layers (the re-anchoring table)
+
+The 0.2.1 addresses `cubeworld3` named by *role* and the 0.2.5 functions this project named by
+*behaviour* are the same code. Masked-instruction re-anchoring (unique 16-instruction hits for 24 of 26)
+joins the two layers:
+
+| role (cubeworld3, 0.2.1 addr) | **0.2.5 address** | what §0-§13 above called it |
+|---|---|---|
+| areaPass (`0x35bb20`) | `FUN_180237280` | "ordinary tile filler" (§7a) |
+| naturalSurvey / POI placer (`0x353b60`) | `FUN_18022f2d0` | "THE POI placer" (§7) |
+| finalizeArea (`0x35a9c0`) | `FUN_180236130` | "finalizer" |
+| primarySite (`0x374650`) | `FUN_18024f9b0` | "ordinary-structure sizer" |
+| heightSurvey (`0x37a850`) | `FUN_180255be0` | "validity helper — never read" |
+| undergroundTemple (`0x375440`) | `FUN_1802507a0` | "detail wrapper" |
+| constructFamily (`0x364340`) | `FUN_18023f690` | unnamed "390 B leaf" |
+| scheduleConstruction (`0x360c50`) | `FUN_18023bfa0` | unnamed "2846 B" fn |
+| courtyard (`0x361770`) | `FUN_18023cac0` | unnamed "4378 B" fn |
+| enclosure / addPlan (`0x3628c0`) | `FUN_18023dc10` | unnamed "3344 B" fn |
+| finishVillageRecords (`0x3791a0`) | `FUN_180254500` | "path strokes + corridors" |
+| assignRole (`0x38fc60`) | `FUN_18026aff0` | (resolved by instruction similarity) |
+| roleNeighbors (`0x38f890`) | `FUN_18026ac20` | "nextLink" |
+| freeSquare (`0x36f1e0`) | `FUN_18024a530` | "3×3-clear validator" |
+| **writeVillageLots** (`0x34da40`) | **`FUN_1801b3e10`** | **"27 KB wall-layout resolver — biggest remaining body"** |
+| buildPrimaryColumn (`0x0f4c60`) | `FUN_1800f5a10` | (23 KB emitter, §16.1e) |
+
+**`writeVillageLots` is `FUN_1801b3e10`.** Found by its constants, not by pattern (its prologue was
+re-scheduled between builds): it is one of only four functions containing both signature salts
+`0x9edcbf47` and `0x2f72b049`, it has 10 RIP-relative references into the lot table at `0x1805104f0`,
+and the full 17-entry `lotTable` exists verbatim in 0.2.5 `.rdata` (at `0x1805104b0`, plus three more
+copies). Its only caller is areaPass `FUN_180237280`, matching the `kind==1` branch. So
+`web/js/omegavillage.js` (translated from the 0.2.1 `.inc`) ports a function whose logic is confirmed
+present in 0.2.5. Three further compiled copies of the function exist (`0x18039ef00`, `0x1804c3a70`,
+`0x1804ddc90`) with **no direct callers** (indirect references not checked).
+
+### 17.2 Stage 1 — the POI placer writes two bytes, no footprint
+
+`FUN_18022f2d0` runs a per-cell lottery over all 4096 cells. A grep of all assignments in its 0.2.5
+decompile finds **zero** writes to `+0x1b/+0x1c/+0x1d`; the only record writes are `+0x14` (POI kind)
+and `+0x0e` (variant). Validity per cell: `LEVEL > 500` (`> 512` if the area's class byte is `0x0f`),
+flag `+0x13 ∈ {1,4}`, `+0x14 == 0`. Density gate: `FUN_1802394a0 > 0.25` forces modulus 20 and a
+forced kind 9 when `|noise| < FUN_180239f70`. Lottery `mixGR(counter) % {100,400,20} == 0` → kind
+`{7,8,9,11}`. **The footprint is not computed here.**
+
+### 17.3 Stage 2 — the room stampers under the finalizer
+
+`FUN_180236130` → planner `FUN_18023bfa0` → kind dispatcher `FUN_18023f690`, a literal `switch` on
+the POI kind byte. Each case is a stamper that writes a *footprint* of stamped cells:
+
+| kinds | 0.2.5 stamper | footprint | writes |
+|---|---|---|---|
+| 7, 8, 9, 0xa, 0xd, 0xf, 0x10, 0x11, 0x12, 0x13, 0x23, 0x24 | own builders (`FUN_180240020`, `180241470`, `180242e00`, `180243270`, `1802441a0`, `180246890`, `180246cb0`, `180246ea0`, `180247680`, `180248100`, `180245be0`, `1802472a0`) | see below for 8 / 9 | `+0x1b` = kind, `+0x1c` = `(dx&7)\|((dz&7)<<3)\|(hash&0xc0)` |
+| 0xb / 0xc | `FUN_180243760` | 2-5 cells: lowest-hash seed + flood fill | road-surface/variant fields (`+0x14..0x16`) |
+| 0xe | `FUN_1802446c0` | fixed ~20-cell polyomino | `+0x1b = 0xe` |
+| 0x14-0x18 | `FUN_180249370` | 4×2+tail or 2×3 block | `+0x1b = kind`; 8 decorative prop cells (`+0x14 = 8`, `+0x0e` = kinds 6-10) |
+| 0x20 (GRAVEYARD) | `FUN_18023cac0` = courtyard | `(w,h)` from `roll('PLAN')%5`, else 7×7; ≤128 attempts | wall cells `+0x15 = 0x20`, interior re-levelled, door, corridor |
+| 0x21 / 0x22 | `FUN_18023dc10` = enclosure | same skeleton | `+0x15 = 0x21/0x22`; "secret room" roll (kind 0x1a) |
+| kind 8 (PLATEAU) | `FUN_180241470` | 6-column × 7-row gate rectangle (28 stamps) | `+0x1b = 8`; area kind must be 6, 15 or 19; height spread ≤ 7 |
+| kind 9 (ROCK) | `FUN_180242e00` | 3-cell L | `+0x1b = 9`; 1-in-2 coins add a tree |
+| kind 6 | `FUN_18023f820` = smallCluster | 2×3 block | `+0x1b = 6`; hashed feature props; the scheduler's kind-6 filler |
+
+Planner `FUN_18023bfa0`: skips class `0x0d`; picks 1-2 target rooms; ≤256 attempts; one try per kind
+via a used-kinds bitmask (kind 0xe needs a 35% roll, kind 9 a 65% roll); calls `constructFamily` from
+exactly **12** sites and `smallCluster` ×9; then a "special building" roll from
+{0x24, 0x06, 0x11, 0x14..0x18, 0x0f}. ASCII salts `'PLAN' 'TURN' 'COUR' 'TOWX' 'TOWY' 'FLOR'` are literal
+`mixGR` seeds. Rectangular rooms validate a `(w+2)×(h+2)` clearance box
+(`maxLEVEL − minLEVEL < 19`, `minLEVEL > 510`) and an independent flatness test in `FUN_180255be0`:
+`(maxLEVEL − minLEVEL < 41) && (Σ TYPE < 2420)` over a 21×21 block. The courtyard's
+"~42-entry neighbour-doorway cross-reference" (flagged in the wall batch) is really a **2049-iteration
+whole-grid uniqueness scan** that allocates a per-area-unique door (kind, variant) id from four
+candidate variants. Door/corridor primitives: `FUN_18024c420` (door position per side), `FUN_18024c690`
+(wall-code classifier), `FUN_18024cb40` (BFS corridor carver), `FUN_18024d3b0` (71%-gated randomised
+carver), `FUN_18023edb0` (wall-segment tracer, 2233 B — not a 25 KB function; that was a 0.2.1 artifact).
+
+### 17.4 Stage 3 — village streets, and the one placement gap still open
+
+`assignVillageRoles` (`0x3791a0` → `FUN_180254500`) is **not a role selector**. It never writes the kind
+byte `+0x15`; it reads it only as a gate. It is a **street-layout pass**: bounding box of this village's
+lot cells (`+0x1b == 1 && +0x1c == villageId`), ring road on the rim (`+0x13 ← 2/3`), up to **two**
+cross streets (>5 cells apart, chosen by `roleNeighbors`), laid with `+0x1d |= 2` (horizontal) or
+`|= 1` (vertical), `+0x1a &= 0xe4`, `+8 ← max terrain height of the 3-wide band`, and `assignRole`
+at each street end. Its helpers `assignRole`/`roleNeighbors` assign direction + link stamps only.
+
+**Still open — the real remaining gap for "why villages look the way they do":** *where lot cells get
+their building kinds* (5-9 shops/inn, 20-24 houses/towers) is **unlocated**. Every `+0x1b` stamper read
+so far targets free cells or already-stamped lot cells and is gated on the *area* kind, not village
+membership. The likeliest home is a pass after `FUN_180254500` inside areaPass `FUN_180237280`.
+(`web/js/omegavillage.js` therefore reproduces the lot *layout*; per-building role selection is not
+yet reproduced from 0.2.5.)
+
+### 17.5 Footprint shapes of the orchestrator's large landmarks (closes §12)
+
+`FUN_1803686c0` (kinds 8/11) and `FUN_180368d60` (kind 9) are **noise-perturbed ellipsoids**, used as
+boolean inside-tests over the builder's bounding box `cx±rx, cz±rz, baseY±2·ry` (the shape is then
+intersected with the terrain):
+
+- kinds 8/11: `((y−baseY)/ry + 0.5·n1)² + ((x−cx)/rx + 0.25·n3)² + ((z−cz)/rz + 0.25·n2)² ≤ 1`, three
+  domain-warped simplex samples at frequency 0.075;
+- kind 9: `max(0, clamp(dy + 0.5·n1, −1, 1)³)² + (dx + 0.35·n3)² + (dz + 0.35·n2)² ≤ 1` — **flat bottom,
+  domed top** ("capped fill"); frequency 0.085.
+
+Full algebra and the twelve `.rdata` constants (all re-read from the DLL): `TERRAIN_DECOMP.md` §13.6 and
+`cwo-tgen-village-roles-batch-verified-2026-12-03.md`. Which builder kind selects which predicate is
+settled by the section generator's own dispatcher (`FUN_1804d3ab0.condensed.c:2333-2454`), read this pass:
+
+- `case 7` → `FUN_180369460` (ellipse-shell builder; half-sizes `hash%6+5`).
+- **`default`** (every kind other than 7, 9 and the skipped 10 — i.e. 8 and 11) → `FUN_18036ae60`
+  (band builder) → `FUN_1803686c0`. Radius `r = hash%7+5`, then **`r·3/4` when the kind byte is `0xb`
+  (PLATEAU's partner, kind 11), else `r`** (`:2399-2403`) — so kind 11 gets a three-quarter-size
+  footprint. The band's vertical centre is the weight-aggregate height `FUN_180111db0` (`:2396`).
+- `case 9` (ROCK) → `FUN_18036c220` (capped-fill builder) → `FUN_180368d60`, radius `hash%7+8`.
+
+Each builder is first gated by the solid-fraction sampler `FUN_1804e5010` and the water-average
+sampler `FUN_18036d650` (a candidate is dropped when either exceeds `fVar56`), then seeded with a
+warp-pair position. (The map baker also calls both predicates, only to shade its icon — §16.3.)

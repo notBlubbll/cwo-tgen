@@ -48,7 +48,11 @@ macroB = 5 * noise70(z*0.07, x*0.05 + 3984.0)
 0.2.1 `FUN_1800e09a0` (4857 B) → re-anchored 0.2.5 RVA **`0x0E0A90`** (`+0xf0`).
 4 corner heights of a 16-unit tile:
 - site1 `noise70(x*0.015+1883, z*0.015+98984)` → `lanes = v*50 + (260,120,0,0)`, `top=10`
-- site2 `noise70(x*0.01+431, z*0.01+873)` → `s2 = n*508+508`, added to all lanes/top
+- site2 `noise70(x*0.01+431, z*0.01+873)` → `s2 = n*30 + 30`, added to all lanes/top
+  (**CORRECTED 2026-12-03**: the amplitude is `DAT_1804fe558` = 30.0, not "×508+508"; read
+  from the real 0.2.5 `.rdata`. Also note Stage 3's old "landscape sampler / per-tile heights"
+  framing for this function is superseded: `FUN_1800e0a90` is an **RGB earth-colour mixer**
+  (writes 3 floats) with beach→sand and rock blends — see `TERRAIN_DECOMP.md` §13.)
 - site3 (`ctx<600`): `noise70(x*0.03+212312, z*0.03+7674544)` → blended in by a
   `1-((ctx-500)/100)²` factor
 - cave/detail layer (0.2.1 `FUN_1800e1ca0`, 2740 B → 0.2.5 RVA **`0x0E1D90`**, `+0xf0`):
@@ -123,9 +127,17 @@ is one of (at least) three distinct byte-namespaces in the pipeline.
 ## Stage 10 — coverage weights (the 8-class blend)
 0.2.1 `FUN_1804b6390` (overlap² weight) → 0.2.5 RVA **`0x4CE920`** (`+0x18590`). 0.2.1
 `FUN_1804b9780` (the combine: 4-corner water check + smoothstep falloff) matches
-`TGen`'s `waterFactor`/`zoneEdgeCov`. 0.2.1 `FUN_1804b9780`'s sibling `FUN_1804b3fd0`
-(class accumulation) → 0.2.5 **unresolved in this pass** (two ambiguous candidates,
-`0x11a360`/`0x4cc390`; needs a larger disambiguating window — tracked as a follow-up).
+`TGen`'s `waterFactor`/`zoneEdgeCov`. **RESOLVED 2026-12-03**: the "class accumulation"
+function (0.2.1 `FUN_1804b3fd0`) is **BOTH** `0x18011a360` (982 B, 6-wide record grid) and
+`0x1804cc390` (981 B, `0x800`-wide grid) in 0.2.5 — two compiles of the same body (identical
+line-for-line; they differ only in record addressing, grid header offset and which water-boost
+helper they call). Algorithm: per covered cell `w = (ovX·ovZ / 2⁴⁰)²`, accumulated into a
+**10-slot class histogram** (`classByte·4`), normalised by the total, then the two water slots
+are rescaled against the rest by `min(1, f·0.16 + w)/(1−w)`. The 0.2.1 address `0x4b3fd0`
+was an interior point inside what is now the minimap sampler `FUN_1804b3fe0`'s range — that
+was the source of the earlier "two ambiguous candidates" confusion. The real `waterFactor`
+(0.2.1 `FUN_1804b9780`) is 0.2.5 **`FUN_1804d1d10`** (genuine entry, byte-verified; called by
+`FUN_1804cc390` and `FUN_1804cb910`).
 
 ## Stage 11 — voxel colors (water, EXACT; land, tuned placeholder)
 ```
@@ -141,42 +153,84 @@ real per-layer gradient dispatch (0.2.1 `~0x180437570`) is not yet decoded; flag
 `docs/SEEDING.md` §4 and `docs/VALIDATION.md`.
 
 ## Stage 12 — the zone builder (scanline assembly)
+> **ERRATUM (2026-12-03) — the three "PORTED exact" claims below were wrong and are withdrawn.**
+> `0x471020`, `0x476600` and `0x474380` are **not function entries in 0.2.5** (byte-verified: each
+> address starts mid-instruction, with no `ret`/`int3` padding before it) and the functions that
+> contain them — `FUN_180470790` (8254 B), `FUN_180475b40` (8201 B), `FUN_180473ae0` (8141 B) —
+> are **procedural colour-table generators**, not height samplers: they take a hash seed and write
+> RGB *bytes* into a 16 KB table, and call no noise function and read no height field. The 0.2.1
+> source addresses (`0x45b110`, `0x4606f0`, `0x45e470`) were themselves interior points in 0.2.1,
+> so the masked-byte matcher faithfully matched interior→interior. The real 0.2.5 per-column
+> height/water/coverage blend lives in the terrain sampler `FUN_1804a1ce0` (57,839 B — see
+> `TERRAIN_DECOMP.md` §13), and the real `waterFactor` is `FUN_1804d1d10` (a genuine entry,
+> byte-verified). `tgen.js`'s `b110`/`waterFactor`/`zoneEdgeCov`/`waterCov` therefore remain
+> **unverified against 0.2.5** until that sampler is read; their formulas are carried from the
+> older explorer only. Evidence: `.opencode-findings/cwo-tgen-terrain-batch-verified-2026-12-03.md`.
+
 0.2.1 `FUN_1804bb2b0` → 0.2.5 RVA **`0x4D3AB0`** (`+0x18800`) — **cross-validated two
 independent ways**: directly by masked-instruction matching from the function start, and
 independently via `tools/zone_hunt.py`'s inline-constant backtrace (the same address was
 found as the enclosing function of the `zone7` seed constant via a completely different
-method). 0.2.1 `FUN_18045b110` (column height blend, 3×3-tile window) → 0.2.5 RVA
+method). ~~0.2.1 `FUN_18045b110` (column height blend, 3×3-tile window) → 0.2.5 RVA
 **`0x471020`** (`+0x15f10`); `FUN_1804606f0` (water pushdown) → **`0x476600`**;
-`FUN_18045e470` (macro coverage) → **`0x474380`**. All three **PORTED exact** as
-`TGen`'s `b110`/`waterFactor`/`waterCov`.
+`FUN_18045e470` (macro coverage) → **`0x474380`**. All three **PORTED exact** as `TGen`'s
+`b110`/`waterFactor`/`waterCov`.~~ (withdrawn — see erratum)
 
 ## Stage 13 — the in-game voxel column builder
-0.2.1 `FUN_180433560` (37×37 columns × 80 layers × 3B RGB) → 0.2.5 RVA **`0x449470`**
-(`+0x15f10`). This is the function a real client calls per rendered chunk; `tgen.js`'s
-`buildChunkMesh`-feeding sampler (37×37 grid at 16-unit pitch, `SAMPLE0=-32`) mirrors its
-sampling footprint exactly (adjacent blocks share edge samples, giving a seamless mesh).
+> **ERRATUM (2026-12-03).** `0x449470` is not a function entry either; it is interior to
+> `FUN_180448700` (29,794 B), another colour-table generator with the signature
+> `void (undefined8 *param_1, uint param_2, undefined8 *param_3)` and no 37×37 grid and no
+> 80-layer loop. The function a real client calls to turn tile records into terrain voxels is
+> the terrain sampler `FUN_1804a1ce0` (see `TERRAIN_DECOMP.md` §13). The statement that
+> `tgen.js`'s 37×37 sampling footprint "mirrors" the native sampler is unverified.
+
+~~0.2.1 `FUN_180433560` (37×37 columns × 80 layers × 3B RGB) → 0.2.5 RVA **`0x449470`**
+(`+0x15f10`).~~ (withdrawn — see erratum)
 
 ## Stage 14 — structures / features (see `docs/STRUCTURES.md`)
-0.2.1 `FUN_1804cd290` (feature builder: places a feature with hashed rotation
-`(hash>>0xf ^ hash) % 360`) → 0.2.5 RVA **`0x4E6B20`** (`+0x19890`). This is Omega's own
-(0.2.5-native) structure/feature placement entry point — its internal tile-kind assignment
-has not been decompiled far enough to reproduce from scratch (see `docs/STRUCTURES.md`
-"What is not modeled"). `cwo-tgen`'s viewer instead overlays a **real, recorded survey** of
+> **CORRECTED 2026-12-03.** `FUN_1804e6b20` (0.2.5 RVA **`0x4E6B20`**, 2200 B) is **not** a feature
+> builder and has no kind→object dispatch. Decompiled from the real 0.2.5 build, it is a
+> **two-stage simplex-noise tile classifier**: stage A `noise(z·0.01+8437, x·0.01+9843)`, `≤ −0.1` →
+> kind from `FUN_1804e88b0` (a position-hash classifier), else stage B `noise(z·0.01+234234,
+> x·0.01+34234)` → kind 1 or 2; a `0x88f` land-mask admits kinds {0,1,2,3,7}; a ≈1.5% roll promotes
+> the cell and writes `+0x12 = mixGR(seed+1) % 0x168` — a **rotation angle in degrees (0-359)**.
+>
+> The actual placement logic is: the **POI placer `FUN_18022f2d0`** runs a per-cell lottery over all
+> 4096 cells and, per winner, writes only **two bytes** — `+0x14` POI kind and `+0x0e` variant — and
+> **never a footprint rectangle** (verified: zero writes to `+0x1b/+0x1c/+0x1d` in its decompile).
+> Footprint geometry is then stamped by the room-stamper cluster under the finalizer
+> `FUN_180236130` → planner `FUN_18023bfa0` → kind dispatcher `FUN_18023f690` (a literal `switch`
+> on POI kind: 7…0x24 → per-kind stampers). See `docs/STRUCTURES.md` §16 and
+> `.opencode-findings/cwo-tgen-poi-stamping-batch-verified-2026-12-03.md`.
+
+`cwo-tgen`'s viewer overlays a **real, recorded survey** of
 267 site witnesses captured by directly calling the live 0.2.5 terrain generator and name
 formatter (RVAs `0x22F120`/`0x2E69E0`) through `ctypes` — see `docs/STRUCTURES.md` for the
 full data provenance. This project no longer carries any 2019 `Infinite-Cubes` ("Tier A")
 placement math — see `docs/STRUCTURES.md` "Why no Tier-A content".
 
 ## Stage 15 — the meshes
-0.2.1 `FUN_1800ad9d0` (88.8 KB, the largest function in the binary — also independently
-identified in 0.2.5 as **the structure dispatch, 134 cases**, `docs/STRUCTURES.md` §5) =
-the zone mesh builder; 0.2.1 `FUN_18030d4b0` → 0.2.5 RVA **`0x35E2A0`** (`+0x50df0`) = the
-zone-mesh allocator; 0.2.1 `FUN_18049dde0` → 0.2.5 RVA **`0x4B3FE0`** (`+0x16200`) = a
-chunk-mesh pass. **IDENTIFIED**, not decoded line-by-line in this pass.
+> **CORRECTED 2026-12-03.** The three "0.2.5 RVAs" in this stage were computed with the same
+> interior-point error as Stages 12/13 and must not be trusted: `0x1804b3fe0` is **not** a
+> "chunk-mesh pass" — it is a **36 KB minimap/overview sampler** (calls the name formatter
+> `FUN_1802e69e0`, `cosf/sinf/expf`, coverage `FUN_1804ce920` ×2 and the earth/grass/rock colour
+> functions; Ghidra size 36,214 B). `0x18035e2a0` and `0x1800ad9d0` have not been re-checked in
+> 0.2.5. Treat this stage as **0.2.1 observations pending re-anchoring**, not 0.2.5 fact.
+
+0.2.1 `FUN_1800ad9d0` (88.8 KB — also reported in 0.2.5 as **the structure dispatch, 134 cases**,
+`docs/STRUCTURES.md` §5) = the zone mesh builder; 0.2.1 `FUN_18030d4b0` → claimed 0.2.5 RVA
+**`0x35E2A0`** (`+0x50df0`) = the zone-mesh allocator; ~~0.2.1 `FUN_18049dde0` → 0.2.5 RVA
+**`0x4B3FE0`** (`+0x16200`) = a chunk-mesh pass~~ (wrong — see correction). **IDENTIFIED**, not
+decoded line-by-line.
 
 ---
 
 ## Re-anchoring methodology (how the 0.2.5 RVAs above were obtained)
+> **CAVEAT (2026-12-03).** A unique masked-byte match proves the *code at the target address*
+> is the same as the code at the *source address* — it does **not** prove the source address was
+> a function entry. Four of the "28 resolved" functions (Stages 12/13) were interior→interior
+> matches that silently validated a wrong role. Always confirm a re-anchored address is a real
+> entry (preceded by `ret` + `int3` padding, and listed in `.pdata`) before naming it.
 
 All 0.2.5 RVAs quoted above (except Stage 0's table offsets, found by direct byte-pattern
 search) were obtained with `tools/tgen_reanchor.py`: for each 0.2.1 function, disassemble

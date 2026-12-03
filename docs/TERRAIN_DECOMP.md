@@ -650,3 +650,183 @@ grass/earth/rock/substrate colour selection or `CoverageMask`-weighted blending)
 None of these six are yet ported into `web/js/tgen.js` — this is independently-verified real
 ground truth ready to be ported, not yet wired into the live generator. Full line-level evidence
 for every address above: `.opencode-findings/cwo-tgen-terrain-feeder-rva-verification-2026-12-02.md`.
+(But note the §12 erratum: the six decompiles above were read from the **0.2.1** image; their 0.2.5
+twins must be re-anchored before being cited as 0.2.5 fact — the coverage weight, for example, is
+`FUN_1804ce920` in 0.2.5, not `0x1804b6390`.)
+
+---
+
+## 13. The real 0.2.5 terrain sampler chain — first decompile from the correct build (2026-12-03)
+
+Everything in §1-§12 above was re-examined against the genuine 0.2.5 project (`re\ghidra-proj\cwo025`,
+SHA256 `574fe21b…`). This section records what was decompiled **from 0.2.5 itself** and corrects the
+record where earlier stages were anchored to the wrong addresses. Verified findings with line citations:
+`.opencode-findings/cwo-tgen-terrain-batch-verified-2026-12-03.md`,
+`cwo-tgen-poi-stamping-batch-verified-2026-12-03.md`,
+`cwo-tgen-orchestrator-batch-verified-2026-12-03.md`,
+`cwo-tgen-025-callgraph-2026-12-03.md`.
+
+### 13.1 The pipeline as it actually is in 0.2.5 (call-graph proven, raw-byte verified)
+
+```
+[task thunks 0x180376163 / 0x180376243 — MSVC lambda-invoke tail-jmps, no static referencers]
+  └─ FUN_1804d3ab0  (33,645 B)  SECTION GENERATOR = THE ONE TERRAIN ENGINE (STRUCTURES.md §13)
+       │                              the only producer of terrain voxels
+       ├─ FUN_18022f120 ×2    per-tile dispatcher
+       ├─ FUN_180114f70       base tile evaluator (§3)        FUN_180112830 ×9  warp pair (§2)
+       ├─ FUN_1800e2850 ×15   simplex core (§1)
+       ├─ FUN_18011a360       class accumulation (engine copy; 43 call sites)
+       ├─ FUN_180111db0       biome/weight aggregate (engine copy; 31 call sites)
+       ├─ FUN_1804e6b20       two-stage simplex TILE CLASSIFIER (not a "feature builder")
+       └─ … 87 direct callees: voxel store, biome aggregates, 9 finishing passes (§13.5)
+
+[FUN_1804c1ec0 / FUN_1804c2450 — world-map refresh entries]
+  └─ FUN_1804a1ce0  (57,839 B)  WORLD-MAP TILE BAKER (plasma::world_map) — NOT a terrain engine
+       │   renders one map tile (relief image + ≤64 icon sprites) by READING the section/POI caches;
+       │   contains no voxel-writer call at all. On a cache miss it fills that section itself:
+       ├─ FUN_1802012e0 …      inlined 3×3 context (9 evaluator calls) → placer → finalizer, always mode 0
+       ├─ FUN_18022f2d0 ×1, FUN_180236130 ×1, FUN_18022f120 ×2   (cache-miss fill; never the ordinary filler)
+       ├─ FUN_1804ce920 ×3    coverage weight — used to test a structure's map-icon coverage (cell size 0x100)
+       ├─ FUN_1804cc390, FUN_1804cb910   map-baker copies of class accumulation / weight aggregate
+       └─ FUN_1803686c0 / FUN_180368d60  shape predicates — used only to SHADE the map icon
+
+FUN_18022f120 (per-tile dispatcher) ──► FUN_180114f70, FUN_1802012e0 ×2, FUN_18022f2d0 ×2, FUN_180236130, FUN_180237280
+FUN_180237280 (ordinary filler) ──► FUN_18022f2d0, FUN_180236130, FUN_1802012e0, FUN_18024f9b0 (sizer),
+                                    FUN_1802517f0, FUN_18025a040, FUN_180254500, FUN_1801b3e10 (= writeVillageLots)
+```
+
+Callers of `FUN_18022f120` (6 direct sites): `FUN_1804d3ab0` ×2, `FUN_1804a1ce0` ×2,
+`in_FUN_180159ee0+0x511`, `in_FUN_18039ce30+0x495` (the last two are game-loop/console handlers, not
+terrain logic). **There is one terrain engine** (`FUN_1804d3ab0`) and one *consumer* of its caches
+(the map baker). The map baker's callee profile looks like a full pipeline only because its cache-miss
+path re-runs the same inlined placement code; a shared cache-ensure path is not a second engine.
+Evidence for the map-baker identity (RTTI `…draw@world_map@plasma@@…map_tile@world_map@plasma@@`,
+`"[WorldMap] event=mesh_recovered …"` log strings): `cwo-tgen-025-pipeline-topology-2026-12-03.md` §4.
+Useful consequence: the world map's POI icons are an independent read-out of the same cell-kind bytes
+(`+0xe`) that place structures.
+
+### 13.2 The POI placer writes two bytes — footprints are stamped downstream (verified)
+
+A grep of every assignment in the 0.2.5 decompile of `FUN_18022f2d0` (3072 lines) finds **zero** writes
+to `+0x1b/+0x1c/+0x1d`. The only record writes are `+0x14` (POI kind: 8 sites, lines 2885-3053) and
+`+0x0e` (variant: line 3056). So the placer is a pure per-cell lottery; the *footprint* is decided by
+the room-stamper cluster under the finalizer `FUN_180236130` → planner `FUN_18023bfa0` → kind
+dispatcher `FUN_18023f690` (a literal `switch` on POI kind). Per winning cell, in order: skip if
+next-cell marked or `(+0x13&0xfe)==2`; optional basin-walk (`mix3(0x7ee1e9c0)&7==0`); validity
+`LEVEL>500` (`>512` if class byte is `0x0f`) and `+0x13 ∈ {1,4}` and `+0x14==0`; **density gate**
+`FUN_1802394a0 > 0.25` forces modulus 20 and a forced kind 9 when `|noise| < FUN_180239f70`;
+lottery `mixGR(counter) % {100,400,20} == 0` → kind `{7,8,9,11}`. The counter is ONE shared stream per
+area (`mix3(px*0x165667b1 + pz*0x27d4eb2f + 0xc4dffe0a)`), so placement depends on scan order.
+
+**The two "unresolved leaf dependencies" of §7 are now fully specified:**
+- `FUN_1802394a0` POI density `= 2·min(1, feat/tot)³ + hill/tot` over a 3×3 tile window with weight
+  `((ovX·ovZ)/4096)²` at a ±16-voxel noise-warped position (`noise(x/16+70843, z/16+68984)`,
+  `noise(x/16+48083, z/16+666444)`); class weights hill(6)=1.0, reverted-lake(0x13)=0.65, plain(1)=0.1.
+- `FUN_180239f70` POI feature scalar `= clamp01(1.5·(gateHits/tot) − 0.3)`, gate classes
+  `{2,5,9,0xa,0xf,0x12}` (mask `0x48624`).
+- `FUN_1802390b0` detail sampler: `LEVEL = baseH + 100·(m³ − m)` — **lowers** height near FEATURE
+  tiles (max ≈38 at m≈0.577).
+
+### 13.3 TERRAIN_PIPELINE.md's "PORTED exact" height functions were mis-anchored (corrected)
+
+Stages 12/13 of `TERRAIN_PIPELINE.md` cited `0x471020` / `0x476600` / `0x474380` / `0x449470` as the
+column-height blend, water pushdown, macro coverage and 37×37 column builder, "PORTED exact" into
+`tgen.js`. Byte-verified on the real 0.2.5 file: **none is a function entry** (each starts
+mid-instruction, no `ret`/`int3` padding), and the functions containing them — `FUN_180470790`,
+`FUN_180475b40`, `FUN_180473ae0`, `FUN_180448700` — are **procedural colour-table generators** (they
+take a hash seed, roll values off it and write RGB bytes into a 16 KB table; they call no noise
+function and read no height field). `FUN_180470790` has 0 direct callers in the terrain path. The
+0.2.1 source addresses were themselves interior points, so the masked-byte matcher faithfully matched
+interior→interior. **Where the real per-column height/water blend actually lives (resolved):** in the
+**biome/weight aggregate** — engine copy `FUN_180111db0` (2,653 B, 31 call sites incl. the section
+generator ×5 and the builders) and its byte-equivalent map-baker twin `FUN_1804cb910` (11 sites, all in
+`FUN_1804a1ce0`); plus the class-accumulation pair `FUN_18011a360` / `FUN_1804cc390` and the genuine
+`waterFactor` `FUN_1804d1d10`. The twins differ only in RIP-relative displacements and grid-header
+offsets, so the formula below (read from `FUN_1804cb910`, every constant re-verified from `.rdata`)
+applies to both:
+- window: 16-voxel cells, ±16 voxels, at the warp-pair position; weight `w = ((ovX·ovZ)/2⁴⁰)²`;
+- `k = 8` when the cell is water (`(kind&0xfe)==2`) or its class byte is in [3,24] or {1,32}, else `1`;
+  `baseH = Σ(w·b6)/Σw + Σ(w·k·h)/Σ(w·k)`;
+- water rescale: `s = (hist[2]+hist[3])/total`, `t = min(1, wf·0.16 + s)`, non-water accumulators × `(1−t)/(1−s)`;
+- zone pick (first of zones 1..3 with share > 0.5, else flat land): `ramp = min(1, (share−0.5)·10)`,
+  **`h = baseH + (ramp·0.75 + 0.25)·(zoneH/zoneW)`**, `+1` blended in when the zone's flag share > 0.5;
+- `waterFactor` `FUN_1804d1d10`: a recursive diagonal-parity test on water-kind cells around the sample;
+  `r = 1 − √(dx²+dz²)/8`, **`wf = r²·(3 − 2r)`** (0 outside radius 8).
+
+This is the same machinery `tgen.js`'s `b110`/`waterFactor` implement (same kernel, same `k=8` rule,
+same water rescale) — so those formulas are now **confirmed at algorithm level against 0.2.5**, even though
+the addresses in their old comment were wrong. The comment in `tgen.js` says so.
+
+### 13.4 The coverage / class / water leaves (0.2.5, fully specified)
+
+- **`FUN_1804ce920`** (590 B) coverage weight: query square `[x±r, z±r]`, per covered cell
+  `w = (ovX·ovZ / cell²)²`, counted only where the 64×64 `CoverageMask` bit (origin `+0x200/+0x204`)
+  is set; returns `covered / total`.
+- **`FUN_18011a360` AND `FUN_1804cc390`** are both the **class-accumulation** function (two compiles:
+  6-wide vs `0x800`-wide record grid; identical line-for-line otherwise). Per covered cell
+  `w = (ovX·ovZ / 2⁴⁰)²` into a **10-slot class histogram** (`classByte·4`), normalised by the total;
+  then the two water slots are rescaled by `min(1, f·0.16 + w)/(1−w)`. The 0.2.1 address `0x4b3fd0`
+  was an interior point inside what is now the minimap sampler's range — the source of the earlier
+  "two ambiguous candidates" confusion.
+- **`FUN_1804d1d10`** is the real `waterFactor` (genuine entry: `4156565753` preceded by `c3 cc cc…`),
+  called by `FUN_1804cc390` and `FUN_1804cb910`.
+- **Earth RGB `FUN_1800e0a90`** (4857 B): site-1 `noise(x·0.015+1883, z·0.015+98984)` → `{R,G,B} =
+  a·50 + {260,120,0}`; site-2 `noise(x·0.01+431, z·0.01+873)` with amplitude **`n·30+30`** (not
+  "×508+508"); beach→sand blend below h=600 (`t=((h−500)/100)²`, sand `{300,250,0}`); rock blend when
+  `param_5 < 0.2` via `FUN_1800e1d90`.
+- **Grass RGB `FUN_180112d90`** (2720 B): `rampA=((n+1)·0.5)²`, `n=noise(x·0.005+343, z·0.005+9233)`;
+  `rampB=(0.5−h)+(n+1)·0.5`, `n=noise(x·0.02+6654, z·0.02+778)`; `rampC=(n+1)·15`,
+  `n=noise(x·0.01+244, z·0.01+8938)`; R uses `−50−60·hSea` (the 0.2.1 doc said `+80`).
+- **`FUN_180112830`** warp pair confirmed exactly: `{5·noise(x·0.07, z·0.05+12333), 5·noise(z·0.07, x·0.05+3984)}`.
+
+### 13.5 The voxel material decision (section generator core)
+
+- **`FUN_1800e0800`** (650 B) is THE terrain material decision: masks `p7 < 0.5` AND `p6 < 0.1`; snow flag
+  `(mask & 0.75) < y`; depth scale 10.0; **material = snow ? 9 : 5**; in the transition band the colour
+  lerps between lit (`FUN_1800e1d90`) and sub-surface (`FUN_1800e0a90`) and becomes **material 6 when
+  lerp ≥ 0.5**; surface → material 6. So **5 = deep dirt, 6 = surface grass, 9 = snow-covered**
+  (names inferred from usage; the game's enum names are not in the binary).
+- **`FUN_180114510`** (735 B) is the real voxel writer (`FUN_1801143a0` is only a gate + change
+  counter): the **first write into an untouched subchunk materialises all 32×32×32 voxels** via the
+  on-demand generator `FUN_1800e05e0`, then overwrites one. Index `((y&31)<<10 | (z&31)<<5 | (x&31) | sub<<15)`.
+- **`FUN_1800e0420`** (436 B) voxel read **with synthesis**: below y=501, air/sentinel-20 content returns a
+  fake `0xa0000ff` (material 10) — so bitmask tests also match synthesised "cave air".
+- **Biome aggregates**: `FUN_180111db0` is a **5-float biome aggregate** (not a "slope"); kernel weight
+  `(overlap²)·(2⁻³²·1/256)` over a 6×6 window; `FUN_18011a750` 5-channel histogram on `cell+0x12`,
+  `FUN_18011a360` 7-channel on `cell+0xd`; water-edge smoothstep `(f·(−0.125)+1)²·(3−2f)`.
+- **Phase C height guard**: reject if outside **[-256, 66048]** (not only the `0x7f7fffff` test).
+  **Phase D slope**: 500.0 is the rounded-slope bound; the per-axis blend threshold is **2.5**.
+- **`FUN_1804e6b20`** (2200 B) is a two-stage simplex **tile classifier** (stage A `noise(z·0.01+8437,
+  x·0.01+9843)`, `≤ −0.1` → `FUN_1804e88b0`; stage B `noise(z·0.01+234234, x·0.01+34234)` → kind 1/2;
+  land-mask `0x88f`; `+0x12 = mixGR(seed+1) % 360` is a rotation angle in **degrees**). It is not a
+  "feature builder with kind→object dispatch".
+- **`FUN_1804b3fe0`** (36,214 B) is the **minimap/overview sampler** (calls name formatter
+  `FUN_1802e69e0`, `cosf/sinf/expf`) — not a "chunk-mesh pass".
+
+### 13.6 Building-kind footprint shapes (closes STRUCTURES.md §12's "biggest gap")
+
+The orchestrator's kind-8/11 and kind-9 builders delegate their entire horizontal+vertical footprint
+test to two predicates that STRUCTURES.md §12 could not decode. Both are now read (0.2.5) and every
+constant re-verified from `.rdata`:
+
+- **`FUN_1803686c0` (kinds 8/11)**: `((y−baseY)/ry + 0.5·n1)² + ((x−cx)/rx + 0.25·n3)² + ((z−cz)/rz + 0.25·n2)² ≤ 1`
+  — a **3-D noise-perturbed ellipsoid**; three domain-warped simplex samples at frequency 0.075.
+- **`FUN_180368d60` (kind 9)**: `max(0, clamp(dy + 0.5·n1, −1, 1)³)² + (dx + 0.35·n3)² + (dz + 0.35·n2)² ≤ 1`
+  — **flat-bottomed, domed top** ("capped fill"); frequency 0.085.
+- The consumer iterates the full bounding box `cx±rx, cz±rz, baseY±2·ry`, keeps cells that pass, and
+  subtracts the terrain height before stamping (shape ∩ terrain).
+
+### 13.7 Honest status of the terrain port (`web/js/tgen.js`)
+
+| piece | status vs 0.2.5 |
+|---|---|
+| simplex core, warp pair, base tile evaluator (§1-§3) | verified (529/529 against the live DLL) |
+| POI placer phases (§7) | decompile-verified; leaf callbacks now specified (§13.2) — not yet merged into `tgen.js` |
+| coverage weight, class accumulation, waterFactor, earth/grass RGB (§13.4) | decompile-verified, **not yet ported** |
+| `b110` / `waterFactor` / `zoneEdgeCov` / `waterCov` / `landCol` | addresses in old comments were wrong (§13.3); **formulas now confirmed at algorithm level** against the weight aggregate `FUN_180111db0`/`FUN_1804cb910` and `waterFactor` `FUN_1804d1d10` — not yet diffed line-by-line against `tgen.js` |
+| weight aggregate `FUN_180111db0` (engine) / `FUN_1804cb910` (map twin), class accumulation `FUN_18011a360`/`FUN_1804cc390`, `waterFactor` `FUN_1804d1d10` | decompile-verified, formulas in §13.3-13.4, **not yet re-ported** |
+| world-map tile baker `FUN_1804a1ce0` (57 KB) | decompiled; it is `plasma::world_map` — renders one map tile (RGB, stride 1369 × 80 layers) from the section/POI caches, NOT a terrain generator (STRUCTURES.md §16.2) |
+
+Remaining gaps: a line-level diff of `tgen.js`'s `b110`/`waterFactor` against §13.3; the ~25 largest
+section-generator prop emitters (decompiled, read only at call-graph level); and the enumeration
+*meaning* of the per-cell class bytes (values are known, names are inferred from usage).
