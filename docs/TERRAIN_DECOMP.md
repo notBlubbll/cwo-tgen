@@ -575,36 +575,47 @@ chunk boundary at (0, z).
    live DLL (one observed carries 3) while the decompiled C flow reads as if
    the bump precedes the revert; reproduced as flags=1, tolerated 2/529.
 
-## 12. Instance A / Instance B — the binary ships two complete, independently-compiled copies of this entire pipeline (2026-12-02)
+## 12. "Instance A / Instance B" — CORRECTED 2026-12-03: these are the SAME pipeline in TWO DIFFERENT BUILDS, not two copies in one binary
 
-While independently re-verifying a sibling reverse-engineering project's claims (`cubeworld3`,
-`C:\Users\User\Desktop\EXPERIMENTS\CWO-BUILD\Infinite-Cubes\cubeworld3\` — see
-`docs/STRUCTURES.md` §14 for the full settlement/wall/building context), this session discovered
-and confirmed a genuine architectural fact: **the 0.2.5 binary contains at least two
-near-complete, independently-compiled copies of the entire noise-core → tile-evaluator →
-POI-placer cluster documented in §1-§7 above**, each with its own private per-thread
-gradient/permutation-table TLS instance. This was proven, not assumed, by directly reading both
-instances' decompiled bodies and confirming neither ever calls into the other's functions:
+> **ERRATUM (2026-12-03).** This section originally claimed the 0.2.5 binary ships "at least two
+> near-complete, independently-compiled copies" of the noise-core → tile-evaluator → POI-placer
+> cluster. **That was wrong, and the cause is a tooling error.** The decompiles labelled "Instance
+> A" were produced from the Ghidra project `re\cwo-v1143`, which was later proven (via Ghidra's own
+> `getExecutableSHA256()`) to contain `re\v021\cubeworld-avx2.dll` — the **0.2.1** build
+> (SHA256 `bc312b19…`), not 0.2.5. "Instance B" is the genuine 0.2.5 pipeline. So the two columns
+> below are **the same algorithm in two successive game patches**, not two copies inside one
+> binary. Corollary: the "15 duplicate permutation tables" observation from §1 stands on its own
+> (those were byte-verified inside the real 0.2.5 file) but does **not** demonstrate pipeline
+> duplication, and this section's "exact size match" between the two columns is simply the size
+> stability of a function that barely changed between patches.
+>
+> Practical consequences: (1) every "Instance A" address in the table is a **0.2.1 address** and
+> must be re-anchored before use (the real 0.2.5 project reports `getFunctionAt(0x1803539b0) ==
+> null`); (2) a "zero callers" result for an Instance-B function obtained from `cwo-v1143` means
+> nothing — those functions don't exist in that binary (a raw byte-scan of the real 0.2.5 file
+> shows `FUN_18022f120` has 6 direct call sites and `FUN_180114f70` has 53); (3) the genuine 0.2.5
+> project is `re\ghidra-proj\cwo025` (SHA256 `574fe21b…`). The "five genuinely new functions"
+> sub-section below is likewise 0.2.1-sourced and needs re-anchoring. See `CWO\AGENTS.md`
+> ("Ghidra projects: which binary is in which project") and STRUCTURES.md §14's erratum.
 
-| Role | "Instance A" (what `cubeworld3` cites) | "Instance B" (§1-§7 above, 529/529-verified) |
+The original (0.2.1-vs-0.2.5) comparison is kept below for reference, with that correction applied:
+
+| Role | 0.2.1 build (what `cubeworld3` cites; project `cwo-v1143`) | 0.2.5 build (§1-§7 above, 529/529-verified; project `ghidra-proj\cwo025`) |
 |---|---|---|
 | Simplex core | `FUN_1800e2760` (own TLS: `DAT_18057f738`/`fc58`/`fd58`/`ff58`) | `FUN_1800e2850` (own TLS: `DAT_18059bb38`/`bc58`/`c058`) |
-| Base tile evaluator | `FUN_1801122c0` (7918 B, exact size match) | `FUN_180114f70` (§3) |
-| POI placer | `FUN_180353b60` (28,084 B, exact size match, shares salt `0xc4dffe0a` at the Phase 6→7 hinge) | `FUN_18022f2d0` (§7) |
-| Grass colour | `FUN_180110110` (2720 B, exact size match) | `FUN_180112d90` (gap note 4, §11) |
-| Earth colour | `FUN_1800e09a0` (4857 B, exact size match) | `FUN_1800e0a90` (gap note 4, §11) |
-| Rock colour | `FUN_1800e1ca0` (2740 B, exact size match) | `FUN_1800e1d90` (gap note 4, §11) |
+| Base tile evaluator | `FUN_1801122c0` (7918 B) | `FUN_180114f70` (§3) |
+| POI placer | `FUN_180353b60` (28,084 B; shares salt `0xc4dffe0a` at the Phase 6→7 hinge) | `FUN_18022f2d0` (§7) — same function, moved by ≈ −0x124890 |
+| Grass colour | `FUN_180110110` (2720 B) | `FUN_180112d90` (gap note 4, §11) |
+| Earth colour | `FUN_1800e09a0` (4857 B) | `FUN_1800e0a90` (gap note 4, §11) |
+| Rock colour | `FUN_1800e1ca0` (2740 B) | `FUN_1800e1d90` (gap note 4, §11) |
 
-This retroactively explains §1's own finding that the identical 256-byte `STOCK_A18` permutation
-table was independently byte-verified present at **15 separate `.rdata` locations** — not a
-one-off, but systemic duplicate compilation extending all the way up through the POI placer, not
-just the noise leaf. Neither citation (`cubeworld3`'s Instance A address, or this project's own
-Instance B address) was "wrong" — both are genuinely, independently valid implementations of the
-identical algorithm, compiled twice into the same binary.
+The identical 256-byte `STOCK_A18` permutation table was independently byte-verified present at
+**15 separate `.rdata` locations** inside the real 0.2.5 file — a real observation about that one
+binary, unaffected by this correction.
 
-### Five genuinely new functions (no prior decompile existed anywhere in the corpus)
+### Five further functions (decompiled from the 0.2.1 build on 2026-12-02; 0.2.5 twins to be re-anchored)
 
-Beyond the duplicate-twin confirmations above, this pass also independently decompiled and
+Beyond the cross-build comparison above, that pass also decompiled
 confirmed five functions that are real, new ground truth — not twins of anything already in this
 document — closing part of the "land colouring is a height-banded tuned placeholder" gap this
 project has carried since its creation (`web/js/tgen.js` today implements **zero**

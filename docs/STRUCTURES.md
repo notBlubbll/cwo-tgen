@@ -1221,7 +1221,24 @@ UNRESOLVED/UNCERTAIN sections, not overclaimed beyond them):
 
 ---
 
-## 14. The settlement/wall/building column-painter chain — independently re-verified against the real 0.2.5 binary (2026-12-02)
+## 14. The settlement/wall/building column-painter chain — decompiled from the 0.2.1 build; 0.2.5 re-anchoring in progress (2026-12-02; **CORRECTED 2026-12-03**)
+
+> **ERRATUM (2026-12-03) — read this before trusting any address in this section.** This section
+> was originally published as "independently re-verified against the real 0.2.5 binary". That was
+> wrong. The Ghidra project used for these decompiles (`re\cwo-v1143`) was later proven — via
+> Ghidra's own `getExecutableSHA256()` — to contain `re\v021\cubeworld-avx2.dll`
+> (SHA256 `bc312b1943554c991ac81ae1f4b54b15a734c7ca5295562e2046fddc07b5a3d4`), the **0.2.1**
+> build. So every address below in the `0x18035xxxx`/`0x18036xxxx`/`0x18037xxxx`/`0x18038xxxx`
+> range is a **0.2.1 address**, and those functions **do not exist at those addresses in 0.2.5**
+> (`getFunctionAt(0x1803539b0) == null` in the real 0.2.5 project). The *logic* documented here
+> (salts, masks, formulas, call structure) is genuinely decompiled from a real Omega binary and
+> `cubeworld3`'s oracle tests exercise it against that same 0.2.1 DLL — so it is sound as
+> **0.2.1 fact** and the starting point for re-anchoring — but it is **not yet 0.2.5-verified**.
+> The addresses in the `0x1800exxxx`/`0x1800fxxxx`/`0x18010xxxx`/`0x18011xxxx` range (the noise
+> core, palette and building-painter helpers) sit in a region whose layout is stable between the
+> two builds, but they too were read from the 0.2.1 image and must be re-confirmed. The genuine
+> 0.2.5 project is `re\ghidra-proj\cwo025` (SHA256 `574fe21b…`); see §16 for the corrected
+> re-anchored results as they land, and the project-level note in `CWO\AGENTS.md`.
 
 ### Why this section exists
 
@@ -1234,15 +1251,15 @@ own `docs/TERRAIN_DECOMP.md`/`§13` above had not yet reached (house/village/wal
 the masonry column painter). Two of this project's own existing JS files,
 `web/js/omegawalls.js` and `web/js/building-emitters-025.js`, already cited `cubeworld3` source
 in their header comments (confirmed genuinely real, not fabricated, this session). This section
-records an **independent** re-verification of that material: every cited address was
-re-decompiled, from scratch, directly against this project's own canonical binary
-(`cubeworld-avx2.dll` 0.2.5, SHA256 `574fe21baa2bce757832de126ed57941c45433ee96fced25ee6d7023b75c8f17`,
-image base `0x180000000`, Ghidra 11.4.3 project `cwo-v1143`), per this project's standing rule
-that only independently-checked facts count as verified. Note: `cubeworld3`'s settlement/room
-recovery (the `.inc` files, `OmegaHouseSites.cpp`, `OmegaVillage.cpp`) targets Omega **0.2.1**,
-not this project's canonical 0.2.5 — a different, earlier patch; every fact below was
-independently re-confirmed in 0.2.5 itself, but this version provenance is disclosed honestly
-rather than silently treated as equivalent.
+records an **independent** re-verification of that material against a real Omega binary —
+**but, per the erratum above, the 0.2.1 binary, not 0.2.5 as originally stated**
+(`cubeworld-avx2.dll` 0.2.1, SHA256 `bc312b19…`, image base `0x180000000`, Ghidra 11.4.3
+project `cwo-v1143`), per this project's standing rule that only independently-checked facts
+count as verified. `cubeworld3`'s settlement/room recovery (the `.inc` files, `OmegaHouseSites.cpp`,
+`OmegaVillage.cpp`) targets Omega **0.2.1** as well, so this section's re-verification confirms
+`cubeworld3`'s claims against the same build they were derived from — a useful consistency check,
+not an independent 0.2.5 confirmation. Every 0.2.1 address below must be re-anchored to 0.2.5
+before it can be called 0.2.5 fact; that work is tracked in §16.
 
 ### The confirmed end-to-end chain
 
