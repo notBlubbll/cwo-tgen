@@ -1,0 +1,469 @@
+# STRUCTURES_ENGINE.md — Cube World Omega 0.2.5: the structures engine, its voxel generators, placement rules and materials
+
+**Status (2026-12-03): consolidated from decompiles of the real 0.2.5 build**
+(`cubeworld-avx2.dll`, SHA256 `574fe21baa2bce757832de126ed57941c45433ee96fced25ee6d7023b75c8f17`,
+image base `0x180000000`, Ghidra project `re\ghidra-proj\cwo025`). This document replaces the
+scattered, partly-superseded structure notes as the single reference for *how structures are decided,
+stamped, painted and materialised*. It does not repeat the POI catalog, naming grammars, site survey or
+fixture list — those stay in `STRUCTURES.md` §1, §2 and §4, which remain authoritative.
+
+**Confidence convention used throughout** (same as the rest of this project):
+
+| tag | meaning |
+|---|---|
+| **EXACT** | read from a decompile of the real 0.2.5 binary; a function address and a line cite are given |
+| **CITED** | taken from an external source (`cubeworld3` 0.2.1-derived C++, or the 2019 `BlockIds.h` enum) and **not** independently re-read in 0.2.5 — never presented as Omega fact without the tag |
+| **INFERRED** | a *name* derived from how the engine uses a value (the binary ships no string table for these) |
+| **OPEN** | not yet established |
+
+Every address below is a genuine 0.2.5 entry unless marked otherwise. Line cites are into
+`re\decomp\*.condensed.c` (or the named corpus file). Per-topic evidence with full quotes:
+`.opencode-findings/cwo-tgen-{025-callgraph,terrain-batch-verified,poi-stamping-batch-verified,
+orchestrator-batch-verified,settlement-batch-verified,village-roles-batch-verified,writevillagelots-twin,
+reanchor-unification}-2026-12-03.md`.
+
+---
+
+## 0. The one-page picture
+
+```
+                 ┌──────────────────────────────────────────────────────────────────┐
+   WHO RUNS IT   │  two anonymous MSVC task thunks (0x180376163 / 0x180376243)        │
+                 │      tail-jmp FUN_1804d3ab0  =  THE SECTION GENERATOR (33,645 B)  │
+                 └──────────────────────────────┬───────────────────────────────────┘
+                                                │  per 32×32-block section
+   ┌────────────────────────────────────────────┼───────────────────────────────────────────┐
+   │ DECIDE (per 16×16-voxel tile)              │                                          │
+   │  FUN_18022f120  dispatcher ──► FUN_180114f70  base tile evaluator (class, level) │
+   │     ├─ POI branch:  FUN_18022f2d0  POI PLACER ─► writes +0x14 kind, +0x0e variant │
+   │     │                              └─► FUN_1801b3ae0 ×5  relax heights           │
+   │     └─ ordinary:     FUN_180237280  areaPass                                 │
+   │          ├─ FUN_18024f9b0 sizer ─► FUN_180255be0 flat/empty 21×21 test           │
+   │          ├─ FUN_1801b3e10 = writeVillageLots (27 KB; kind==1 branch)             │
+   │          ├─ FUN_180254500 village streets ─► FUN_18026aff0 / 18026ac20          │
+   │          └─ FUN_180236130 finalizer ─► FUN_18023bfa0 planner                     │
+   │                 └─► FUN_18023f690 kind dispatcher (switch on POI kind)            │
+   │                        └─► per-kind FOOTPRINT STAMPERS  (§4)                       │
+   └────────────────────────────────────────────┼───────────────────────────────────────────┘
+                                                │
+   ┌────────────────────────────────────────────┼───────────────────────────────────────────┐
+   │ EMIT VOXELS (FUN_1804d3ab0, after Phase A-D)│                                          │
+   │  Phase C/D  heightmap → per-column terrain material (5 / 6 / 9, water, air)       │
+   │  Phase E    large landmarks:  7 → FUN_180369460, default(8,11) → FUN_18036ae60,   │
+   │             9 → FUN_18036c220   (shapes = noise-perturbed ellipsoids, §5)          │
+   │  Phase F    per-sector switch on cell[0xf] → ~16 prop/structure emitters,        │
+   │             incl. FUN_1800f5a10 = buildPrimaryColumn (23 KB), then 9 finishing passes │
+   │  Phase H    clutter/detail scatter (≤30 per column)                               │
+   │  all writes:  FUN_1801143a0 (gate) → FUN_180114510 (writer; materialises 32³ on   │
+   │               first touch)   all reads: FUN_1800e0420 (synthesising reader)      │
+   └──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+A second consumer exists but is **not** an engine: `FUN_1804a1ce0` (57,839 B) is the world-map tile
+baker (`plasma::world_map`). It reads the section/POI caches to draw map tiles and, on a cache miss,
+re-runs the same inlined placement code. It contains **no voxel writer** (EXACT — 0 calls to
+`FUN_1801143a0`/`FUN_180114510`/`FUN_1800e0420` in its 9,017-line decompile).
+
+---
+
+## 1. Data model — the records every stage reads and writes
+
+### 1.1 The voxel (EXACT)
+
+A voxel is one 32-bit word `0xMMRRGGBB`: **material byte in the top byte, 8-bit R, G, B below**
+(`re\decomp\FUN_1800e05e0.condensed.c:73-76` writes the three colour bytes then
+`param_2[3] = material`). The generator stores each channel as `min(255, 0.5·colourFloat)` where the
+colour floats are 0…~510 (`DAT_1804fb6e8` = 0.5, `DAT_1804fef74` = 255.0) — i.e. the stored bytes are
+half-intensity, doubled again by the renderer. Subchunk store index:
+`((y&31)<<10 | (z&31)<<5 | (x&31) | subchunk<<15) * 4` (`re\decomp\FUN_1800e0420.condensed.c:45-48`).
+
+Two sentinels the generator returns without storing (EXACT, `FUN_1800e05e0.condensed.c:36-41`):
+- `0x000000ff` → **material 0, air** — any voxel at/above the surface with `y ≥ 501`.
+- `0x0affffff` → **material 10, R=G=B=255** — any voxel at/above the surface with `y < 501`: the
+  **sea fill**. (White because the renderer tints water; the blue-channel rewrite is CITED, not re-read.)
+
+A third, synthetic word is returned by the *reader* for underground cavities (EXACT,
+`FUN_1800e0420.condensed.c:52-61`): below `y=501`, a stored air (0) or sentinel-20 voxel is reported as
+**`0x0a0000ff` = material 10, R=255** — a synthesised "cave air" marker, so material-bitmask tests in the
+orchestrator also match it.
+
+### 1.2 The tile record (0x18 bytes, both 64×64 planes) — EXACT
+
+Written by the base evaluator, the POI placer and the stampers; consumed by the emitters.
+
+| offset | type | meaning |
+|---|---|---|
+| `+0x00` | u16 | LEVEL (smoothed height) |
+| `+0x02` | u32 | aux / zeroed by stampers |
+| `+0x06` | u16 | level (alt copy) |
+| `+0x08` | u16 | street/link height stamp |
+| `+0x0a` | u16 | 4-bit quadrant occupancy nibbles |
+| `+0x0c`,`+0x0d` | u8 | corridor / **wall-ring tag** (`(&0xfe)==2` = ring) |
+| `+0x0e` | u8 | **variant** (POI placer) / prop kind (stamper) |
+| `+0x0f` | u8 | metric / door kind |
+| `+0x10` | u16 | POI kind (macro tile) |
+| `+0x12` | u8 | TYPE (terrain class-ish byte) |
+| `+0x13` | u8 | flags: bit `0x20` solid, `0x40` water-shadow, low bits direction |
+| `+0x14` | u8 | **POI kind** (placer) / road class / prop kind |
+| `+0x15` | u8 | stamped **structure kind** (room stampers, `assignVillageRoles` gate) |
+| `+0x16` | u8 | lane bits / open-storey bits / running counter |
+| `+0x17` | u8 | stair bits / marker |
+| `+0x18` | u8 | next-cell-marked / road-present |
+| `+0x1a` | u8 | flag byte (bit 2 = visited-ring, bit 4 = corner) |
+| `+0x1b` | u8 | **stamped type** (1 = village lot, 5 = field strip, 6..9, 0xe, …) |
+| `+0x1c` | u8 | level/variant stamp; **village id** for lot cells |
+| `+0x1d` | u8 | ring/corridor bits (bit 0 vertical street, bit 1 horizontal, bit 2 wall ring) |
+
+### 1.3 Per-cell property layers in the World object (EXACT, `FUN_1800e05e0.condensed.c:46-61`)
+
+Six parallel float arrays per block column, base pointers at World `+0xf8, +0x110, +0x128, +0x140,
++0x158, +0x170` (row strides at `+0x100 … +0x178`). The **sixth** (`+0x170`) holds the column's
+surface-relative value that becomes the *depth* argument of the terrain material decision (§6.1); it is
+filled in Phase D (`re\tgen-decompile\fn\FUN_1804d3ab0.condensed.c:859-864`).
+
+---
+
+## 2. Stage 1 — deciding *which* tiles carry a structure
+
+### 2.1 Base tile evaluator `FUN_180114f70` (7,918 B) — EXACT, ported (`web/js/tgen.js`, 529/529 vs live DLL)
+
+Computes each tile's class byte, macro height and POI kind from the simplex core
+`FUN_1800e2850` + warp pair `FUN_180112830` (`{5·noise(x·0.07, z·0.05+12333), 5·noise(z·0.07, x·0.05+3984)}`).
+Full formula: `TERRAIN_DECOMP.md` §3.
+
+### 2.2 The POI placer `FUN_18022f2d0` (28,084 B) — EXACT
+
+A per-cell lottery over all 4096 cells. It writes **exactly two bytes per winning cell and no footprint**:
+`+0x14` = POI kind and `+0x0e` = variant (a grep of all assignments in its 0.2.5 decompile finds zero
+writes to `+0x1b/+0x1c/+0x1d`). Per cell, in order:
+
+1. **Skip** if the next cell is already marked (`+0x18 == 1`) or this cell's flag is `(+0x13 & 0xfe) == 2`.
+2. **Basin walk** (optional): if TYPE `> 0xc` and `mix3(0x7ee1e9c0) & 7 == 0`, hill-climb to a basin cell
+   and OR `0x20` onto its `+0x1a`.
+3. **Validity**: `LEVEL > 500` (`> 512` when the area's class byte `rec+4 == 0x0f`), `+0x13 ∈ {1, 4}`,
+   and `+0x14 == 0`.
+4. **Density gate**: `FUN_1802394a0(ctx, x, z) > 0.25` forces modulus **20**, and when
+   `|noise| < FUN_180239f70(ctx, x, z)` the cell gets a **forced kind 9** (variant
+   `(mix3(local*0x27d4eb2f + i) % 18) + 2`).
+5. **Lottery**: interior hits use `mixGR(counter) % {100, 400, 20} == 0`; border cells and misses share
+   the rare-ticket path. A hit writes kind `{7, 8, 9, 11}` from `counter & 3` and variant
+   `mix3(hsalt(x, z, 0x1acd3def)) % {20, 13, 6} + {10, 8, 4}`.
+
+The counter is ONE shared stream per area, seeded `mix3(px·0x165667b1 + pz·0x27d4eb2f + 0xc4dffe0a)`,
+so placement depends on scan order.
+
+**The two density leaves (EXACT, fully specified):**
+- `FUN_1802394a0` density `= 2·min(1, feat/tot)³ + hill/tot` over a 3×3 tile window, weight
+  `((ovX·ovZ)/4096)²`, at a ±16-voxel noise-warped position (`noise(x/16+70843, z/16+68984)`,
+  `noise(x/16+48083, z/16+666444)`). Class weights: hill (6) = 1.0, reverted-lake (0x13) = 0.65,
+  plain land (1) = 0.1; FEATURE (0xe) feeds `feat`.
+- `FUN_180239f70` feature scalar `= clamp01(1.5·(gateHits/tot) − 0.3)`, gate classes
+  `{2, 5, 9, 0xa, 0xf, 0x12}` (mask `0x48624`).
+- `FUN_1802390b0` detail sampler: `LEVEL = baseH + 100·(m³ − m)` — **lowers** height near FEATURE tiles
+  (max ≈ 38 at m ≈ 0.577), i.e. features sit in shallow depressions.
+
+### 2.3 Site validity (EXACT)
+
+- `FUN_18024f9b0` (sizer): every cell of a 21×21 window must have `LEVEL ≥ 509`; rolls an origin and a
+  variant (`0x54f5c5f1`, `%100`, checkerboard-gated).
+- `FUN_180255be0` (13,921 B): independent flatness + emptiness test on the 21×21 block at `(x−1, z−1)`:
+  `valid = (maxLEVEL − minLEVEL < 41) && (Σ TYPE(+0x12) < 2420)` — average TYPE < 5.48 rejects steep or
+  cluttered ground.
+- Rectangular rooms also require a `(w+2)×(h+2)` clearance box: `maxLEVEL − minLEVEL < 19`,
+  `minLEVEL > 510`, all cells free (`+0x1b == 0`, `+0x15 == 0`, `+0x12 == 0`, ring tag not a wall).
+- `FUN_18024a530` (freeSquare): the shared "3×3 entirely clear" spiral test used by most stampers.
+
+---
+
+## 3. Stage 2 — villages
+
+### 3.1 Lot layout: `writeVillageLots` = `FUN_1801b3e10` (27,156 B) — EXACT
+
+Formerly mislabelled "the unread wall-layout resolver". Identified by its constants: it is one of only
+four functions containing both signature salts `0x9edcbf47` and `0x2f72b049`, it holds 10 RIP-relative
+references into the 17-entry `lotTable` (`.rdata 0x1805104f0`, table itself at `0x1805104b0`), and its
+single caller is areaPass `FUN_180237280` on the `kind == 1` branch. It stamps lot cells with
+`+0x1b = 1` and a per-village id in `+0x1c`, lays out reservations, levels footprints and orients roads.
+A complete port (from the 0.2.1 `.inc`, logic confirmed present in 0.2.5 by the salt/table/caller
+evidence) is `web/js/omegavillage.js`. Three further compiled copies exist
+(`0x18039ef00`, `0x1804c3a70`, `0x1804ddc90`) with **no direct callers** (indirect refs unchecked).
+
+### 3.2 Streets: `assignVillageRoles` = `FUN_180254500` (5,743 B) — EXACT
+
+**Not a role selector.** It never writes the kind byte `+0x15`. It finds the bounding box of this
+village's lot cells (`+0x1b == 1 && +0x1c == villageId`), stamps a ring road on the rim
+(`+0x13 ← 2/3`), resets rim lot cells, tags up to four approach cells (`+0x14 |= 4`), picks up to **two**
+cross streets (lowest salted score, > 5 cells Manhattan apart, validated by `roleNeighbors`
+`FUN_18026ac20`), and lays them: `+0x1d |= 2` (horizontal) / `|= 1` (vertical), `+0x1a &= 0xe4`,
+`+8 ← max terrain height of the 3-wide band`; `assignRole` (`FUN_18026aff0`) fires at each street end
+with direction bytes `0x10/2` or `8/1` and height-gates links at Δ ≤ 4.
+
+### 3.3 OPEN — where building kinds are chosen
+
+Which lot cell becomes a shop/inn (kinds 5–9) or a house/tower (20–24) is **not yet located**. Every
+`+0x1b` stamper read so far targets free or already-stamped lot cells and is gated on the *area* kind,
+not village membership. The likeliest home is a pass after `FUN_180254500` inside areaPass
+`FUN_180237280`.
+
+---
+
+## 4. Stage 3 — footprint stampers (`constructFamily` = `FUN_18023f690`, a literal `switch` on POI kind)
+
+All EXACT (0.2.5 decompiles, line-cited in `cwo-tgen-poi-stamping-batch-verified-2026-12-03.md`).
+Common stamp bytes: `+0x1b = kind`, `+0x1c = (dx&7) | ((dz&7)<<3) | (hash & 0xc0)`, with
+`+8 = +0xe = +0x14 = +0x18 = 0` and `+0x1a &= 0xc0` unless noted.
+
+| POI kinds | stamper | footprint | extra writes / gates |
+|---|---|---|---|
+| 7 (CLEARING) | `FUN_180240020` | own builder | — |
+| 8 (PLATEAU) | `FUN_180241470` | 6-column × 7-row gate rectangle, **28 stamps** (vs 42 gated — unreconciled, OPEN) | area kind must be 6, 15 or 19 (mask `0x84040`); height spread ≤ 7; flat top, height copied from one cell |
+| 9 (ROCK) | `FUN_180242e00` | 3-cell L: `(x,z)`, `(x,z+1)`, `(x+2,z)` | 1-in-2 coins add a tree: `+0x14 = 7`, `+0xe = 8 + hash%11`, `+0x11 = variant+2` |
+| 0xa (TREE) | `FUN_180243270` | own builder | — |
+| 0xb / 0xc (CURRENT / SPRING) | `FUN_180243760` | 2–5 cells: lowest-hash seed, flood fill | writes the road-surface/variant fields `+0x14 &= 0xc0`, `+0x15 = kind`, `+0x16 = (x&7)+((z&7)<<3) \| (hash&0xc0)` |
+| 0xd (CAVE) | `FUN_1802441a0` | own builder | — |
+| 0xe (FEATURE) | `FUN_1802446c0` | fixed ~20-cell polyomino | deep nested clear-check |
+| 0xf, 0x10, 0x11, 0x12, 0x13 | `FUN_180246890`, `180246cb0`, `180246ea0`, `180247680`, `180248100` | own builders | — |
+| 0x14–0x18 | `FUN_180249370` | 4×2-plus-tail, or 2×3 via freeSquare | 8 decorative prop cells: `+0x14 = 8`, `+0x0e = kinds 6..10`, counter `+0x11` |
+| 0x20 (GRAVEYARD) | `FUN_18023cac0` = courtyard | `(w,h)` from `roll('PLAN') % 5`, else 7×7; ≤ 128 attempts | wall cells `+0x15 = 0x20`, interior re-levelled, door, corridor, 65% courtyard feature |
+| 0x21 / 0x22 | `FUN_18023dc10` = enclosure | same skeleton | `+0x15 = 0x21 / 0x22`; "secret room" roll stamps kind `0x1a` |
+| 0x23, 0x24 | `FUN_180245be0`, `FUN_1802472a0` | own builders | — |
+| 6 (SHRINE) | `FUN_18023f820` = smallCluster | 2×3 block | the scheduler's kind-6 filler; feature props `+0xe ∈ {0x1100, 0x1200, 0x1300, 0x1400}` |
+| kinds 25–31 | — | `default: return 0` | built by `writeVillageLots` / the temple system instead |
+
+**Planner `FUN_18023bfa0` (settlement planner):** skips class `0x0d`; target 1–2 rooms; ≤ 256 attempts;
+one try per kind via a used-kinds bitmask (kind 0xe needs a 35% roll, kind 9 a 65% roll); calls
+`constructFamily` from exactly **12** sites and `smallCluster` ×9; then rolls a "special building" from
+`{0x24, 0x06, 0x11, 0x14..0x18, 0x0f}`. The ASCII-looking salts `'PLAN' 'TURN' 'COUR' 'TOWX' 'TOWY' 'FLOR'`
+are literal `mixGR` seeds.
+
+**Courtyard doors:** the formerly mysterious "~42-entry neighbour-doorway cross-reference" is a
+2049-iteration whole-grid uniqueness scan (step `0x30` = two records) that allocates a per-area-unique
+door (kind, variant) id from four candidate variants (`+0x40`, `+0x80`, `−0x40`).
+
+**Door / corridor primitives:** `FUN_18024c420` door position per side bit `{1,2,4,8}` (nearest the room
+centre), `FUN_18024c690` wall-code classifier (0 interior, 2..10 walls, orientation via `(x,y)→(6−y,x)`),
+`FUN_18024cb40` BFS corridor carver (writes `+0x13` along the parent chain), `FUN_18024d3b0` 71%-gated
+randomised carver (depth ≤ 24, LEVEL Δ < 5, stops at a wall ring > 3 cells from the door), `FUN_18023edb0`
+wall-segment tracer (2,233 B — 19 rows × 7 lateral offsets, nearest cell with `(+0x13 & 0xfe) == 2`).
+
+**Instance header builder `FUN_18010ed80` (4,019 B, 14 callers):** reads the stamped centre tile and its
+8 neighbours from the 6-wide record table at `ctx+0x360` and derives the structure instance's type
+(kinds 0x17/0x18 → 11 or 8+3·roll; 10 → 12; 0x15 → 9; 0x20 → 1; else style-indexed), storey count
+`ceil(height / pitch)` with pitch 15 / 12 / 8, style pair and per-neighbour context.
+
+---
+
+## 5. Stage 4 — the voxel generators
+
+### 5.1 Voxel store primitives (EXACT)
+
+- **Writer `FUN_180114510`** (735 B): bounds-check, subchunk lookup; if the subchunk is unallocated it
+  pops a free index and **materialises all 32×32×32 voxels by calling `FUN_1800e05e0` per voxel**, then
+  overwrites the one requested voxel. `FUN_1801143a0` (365 B) is only the gate + Zone change counter.
+- **Reader `FUN_1800e0420`** (436 B): synthesising read (§1.1).
+- **Generator `FUN_1800e05e0`** (535 B): builds the terrain descriptor via `FUN_1800e0800` from the six
+  per-column layers, packs RGB = `min(255, 0.5·c)` + material byte.
+- **Max-surface resolver `FUN_1804e5430`** (1,514 B): walks down ≤ 31 blocks per column for the topmost
+  voxel whose material ∉ {0, 0x14}, treating material 11 as transparent.
+
+### 5.2 Terrain material decision `FUN_1800e0800` (650 B) — EXACT
+
+Inputs: world `y` and the six per-column property floats; the sixth is the column's **depth below the
+surface** (`param_10`). Full logic (`re\decomp\FUN_1800e0800.condensed.c:27-75`):
+
+```
+mask = (p7 < 0.5) && (p6 < 0.1)                 // cold/dry mask
+snow = mask && (0.75·mask < y)                  // high + cold  → snow line
+depth0 = snow ? 10.0 : 0.0
+base   = snow ? 9 : 5
+if (param_10 <= depth0)          → deep layer:    earth colour (FUN_1800e0a90), material = base
+else if (param_10 < 0.05 [20 under snow]) → transition: lerp lit(FUN_1800e1d90) ↔ earth,
+                                                 material = 6 if lerp ≥ 0.5 else base
+else                             → surface:      lit colour, material 6
+```
+
+So within one column, from the top down: **material 6 (surface)**, a thin transition, then
+**material 5 (sub-surface ground)** — or **9** instead of 5 beneath the snow line. Names are INFERRED
+from position; the numbers and thresholds are EXACT.
+
+### 5.3 Phase E landmarks — the ellipsoid builders (EXACT)
+
+The section generator's dispatch (`re\tgen-decompile\fn\FUN_1804d3ab0.condensed.c:2333-2454`):
+
+| case | builder | half-sizes | shape predicate |
+|---|---|---|---|
+| `7` | `FUN_180369460` ellipse-shell | `hash%6+5` | inline simplex noise-displaced top; ellipse gate `fx²+fy² ≤ 1` |
+| `default` (8, 11) | `FUN_18036ae60` band | `r = hash%7+5`, **× 3/4 when kind == 0xb** | `FUN_1803686c0` |
+| `9` | `FUN_18036c220` capped fill | `hash%7+8` | `FUN_180368d60` |
+
+Each candidate is first gated by the solid-fraction sampler `FUN_1804e5010` and the water-average sampler
+`FUN_18036d650` (dropped when either exceeds the threshold), then seeded at a warp-pair position.
+
+**Shape predicates** (three domain-warped simplex samples each; every constant re-read from `.rdata`):
+- `FUN_1803686c0` (kinds 8/11): `((y−baseY)/ry + 0.5·n1)² + ((x−cx)/rx + 0.25·n3)² + ((z−cz)/rz + 0.25·n2)² ≤ 1`
+  — a **noise-perturbed ellipsoid**; frequency 0.075; offsets 4374 / 9898 / 7665 / 65465 / 3432.
+- `FUN_180368d60` (kind 9): `max(0, clamp(dy + 0.5·n1, −1, 1)³)² + (dx + 0.35·n3)² + (dz + 0.35·n2)² ≤ 1`
+  — the cubed, clamped vertical term makes it **flat-bottomed with a domed top** ("capped fill"); frequency 0.085.
+
+The consumer iterates `cx±rx, cz±rz, baseY±2·ry`, keeps passing cells and subtracts the terrain height
+before stamping (shape ∩ terrain). The ellipse-shell builder paints with **material 6** (lit colour) and,
+on wet low ground (class histogram water share > 0.5 after `FUN_18011a360`), with **material 3** using the
+grass colour `FUN_180112d90` (`re\struct-decomp2\fn3\FUN_180369460.condensed.c:752-769`).
+
+### 5.4 Phase F — the per-sector prop/structure emitters (call-graph EXACT; per-emitter logic partly OPEN)
+
+A 9-way switch on `cell[0xf]` plus flag-gated extras dispatches to ~16 emitters that share one skeleton:
+sector centre `(sx·16+8, sy·16+8)` → warp pair → biome height `round(h + 1.5)` → probe the ground voxel →
+build a 0x40-byte object record (type, scale 1.0, orientation `0xff00`, variant) → `FUN_1800e46d0`.
+
+- `cell[0xf] ∈ {1,3,6,7,8,9,0xe,0xf,0x10,0x14..0x18,0x1c,0x20}` → **`FUN_1800f5a10` = `buildPrimaryColumn`**
+  (23,066 B): the building painter — shell, pitched roof, floors, stairs, windows/doors, timber framing,
+  chimneys, round keeps. Ported from the 0.2.1-derived `OmegaBuilding.cpp` in `web/js/omegabuilding.js`
+  (CITED logic; its sub-functions' addresses and constants were re-read in 0.2.5 at
+  `0x1800e7850/0e8030/0e85c0/0fb8a0/0fb0d0/108660`, and the palette helpers at
+  `0x18010e420/115260/1157a0/0e5b40`).
+- other codes → `FUN_1800fc580` (4), `FUN_1800fcea0` (5), `FUN_1800fb4c0` (10, thin wrapper →
+  `FUN_18010ed80` + `FUN_1800e9c00`), `FUN_1800fbc60` ({0xb,0xc,0xd}), `FUN_1800fc820` ({0x11,0x12,0x13}),
+  `FUN_1800e6c10` ({0x19,0x1a}), `FUN_1800fb520` (0x1b), `FUN_1800e5ea0` ({0x1d,0x1e,0x1f});
+  flag extras `FUN_1800ed3d0` (`cell[10]&4`), `FUN_1800ed010` (`cell[0x15]==0x20`),
+  `FUN_1800ebc50` (`cell[0x17]&3`), `FUN_1800ec6f0` (`cell[0x17]&4`), `FUN_1800ed5e0`
+  (`cell[10]&3`), `FUN_1800ee410` (`cell[10]&0x18`).
+- `FUN_1800fb520` (1,814 B, fully read): **water-side emitter** — requires the top voxel to be material 10
+  (water), then writes a 3-wide strip of `0x083c556e` (**material 8**, RGB 110,85,60) at the water surface
+  and appends a record of type `0x5c` with variant `(hash>>16 ^ hash) & 3`.
+- Decoration chooser `FUN_1804e9240`: gate `cell[0xe] ∈ {1,3,4,5,6}`, `cell[0x15] != 0xe`,
+  `cell[0x17] == 0`, `cell[0xf] == 0`; `hash(salt 0x3b0b357e) % 100`: `< 2` → type 1 (size
+  `max(1, 0.1·(cell[8]·0.5 + h%7+10))`), `< 4` → type 2/3 (size 2–5, 50% flag), else none.
+- `FUN_1800e6b20` (2,200 B): two-stage simplex **tile classifier** for detail records (stage A
+  `noise(z·0.01+8437, x·0.01+9843) ≤ −0.1` → `FUN_1804e88b0`; stage B `noise(z·0.01+234234, x·0.01+34234)`
+  → variant 1/2; land-mask `0x88f`; `+0x12 = mixGR(seed+1) % 360` = a rotation angle in degrees). It is
+  **not** a "feature builder".
+- **`FUN_1800e46d0` (1,477 B) — object-record appender + voxel clear (EXACT):** validates that every voxel
+  of the object's AABB has material in mask `0x100003` = **{0, 1, 20}** (air, cleared ground, deep water)
+  and is ≤ 0x14; pass 2 rewrites those voxels to **material 1** (RGB masked `& 0xf7ffff`, i.e. bit 19
+  cleared) — for record types in mask `0x5000000e` it sets bit 19 (the tinted variant); appends a 0x60-byte
+  record at `zone+0x88058` (cap 128, overflow message `"too many OBJECTS"`).
+- Nine fixed finishing passes per section, in order: `FUN_1800e2b60`, `FUN_1800f4be0`, `FUN_1800e3cc0`,
+  `FUN_1800efd80`, `FUN_1800f08c0`, `FUN_1800e4cc0`, `FUN_1800ff3c0` (25.8 KB), `FUN_1800f2540`,
+  `FUN_1804e5a40`.
+
+### 5.5 Phase C/D guards (EXACT)
+
+Height is rejected (`terrain_generation_rejected`, `invalid_height`) when outside **[−256, 66048]**
+(`DAT_18053400c / 534008`) or `|x| > 0x7f7fffff`. Phase D slope: `500.0` is the rounded-slope bound;
+the per-axis blend threshold is **2.5** (`DAT_1804fe700`), bias −2.0. Biome aggregates feeding the
+columns: `FUN_180111db0` (5-float weight aggregate; kernel weight `(overlap²)·(2⁻³²·1/256)`,
+dominant-class height offset `min(1,(w−0.5)·10)·(0.75·min(1,x·0.1)+0.25)·(classH/classW)`), `FUN_18011a750`
+(5-channel histogram on `cell+0x12`), `FUN_18011a360` (7-channel on `cell+0xd` + water-edge blend
+`(f·(−0.125)+1)²·(3−2f)`, `f = √(dx²+dy²)`, guard `f < 64`).
+
+---
+
+## 6. Materials — what is placed where, and what each ID is
+
+This section supersedes the material table in `MATERIALS.md` §3b where they differ. Method: names are
+derived from **where the 0.2.5 generator writes each material byte and which masks test it**, not from
+inherited lists. Important: the 0.2.5 generator's material byte is **not** the 2019 `BlockType` enum
+(`release/include/cube/BlockIds.h`) — that enum is a different numbering (it calls 6 "Building", 5
+"Ground", 10 "Snow"); it is listed only as CITED context and must not be used to name Omega materials.
+
+| ID | name (INFERRED from placement) | placed by — where | confidence |
+|---|---|---|---|
+| **0** | **Air** | returned by the generator for every surface-or-above voxel with `y ≥ 501`; clearable (`0x100003`) | EXACT |
+| **1** | **Cleared ground / feature marker** | `FUN_1800e46d0` pass 2: every air/deep-water voxel under a placed object is rewritten to material 1 (bit 19 of RGB cleared; set for tinted record types) — the "ground under a prop" marker. Also in the clearable mask | EXACT |
+| **2** | no confirmed writer in the generator | — | OPEN |
+| **3** | **Grass/foliage surface (wet low ground)** | ellipse-shell builder `FUN_180369460` paints material 3 with the grass colour `FUN_180112d90` when the class histogram's water share > 0.5 | EXACT write, name INFERRED |
+| **4** | no confirmed writer in the generator | — | OPEN |
+| **5** | **Sub-surface ground** | `FUN_1800e0800`: `param_10 ≤ depth0` (deep) → earth colour `FUN_1800e0a90`, material 5 | EXACT |
+| **6** | **Surface (grass/top layer)** | `FUN_1800e0800`: surface and the upper half of the transition → lit colour `FUN_1800e1d90`, material 6. Also the landmark builders' default paint (ellipse shell; band/capped-fill use `uStack_1a5 = 6` for their lit-coloured voxels) | EXACT |
+| **7** | no confirmed writer; appears only in record-tag masks | — | OPEN |
+| **8** | **Water-side plant (lily/reed class)** | `FUN_1800fb520`: a 3-wide strip of `0x083c556e` at the water surface on top of material 10 | EXACT write, name INFERRED |
+| **9** | **Snow-covered ground** | `FUN_1800e0800`: replaces 5 as the deep-layer material when the snow flag is set (cold mask + `0.75·mask < y`) | EXACT |
+| **10** | **Sea water** | the generator's sea fill `0x0affffff` for surface-or-above voxels below y=501; also the synthesised "cave-air" word `0x0a0000ff` returned by the reader underground; member of the transparent set {0,10,20} (`0x100401`, 15 uses) | EXACT |
+| **11** | **Transparent to the surface resolver** | `FUN_1804e5430` keeps descending through material 11 — treated as a see-through layer (leaves-like) | EXACT behaviour, name OPEN |
+| **17 / 21** | **Rock A / Rock B** | written by the chunk builder as `0x11 \| (cond<<2)` (CITED; the 0.2.5 material-decision path itself writes only 5/6/9). Variant pair via bit 2 | CITED |
+| **20** | **Deep water** | `(mat>>24) == 20` compared in `FUN_1800f08c0` and `FUN_18048cae0`; in the clearable mask {0,1,20} and the transparent set | EXACT tests, role CITED |
+| **22–27** | **Pickable plants/flowers** | harvest gate accepts exactly this range; colour read from the stored voxel (CITED) | CITED |
+| 12–16, 18–19, 28–31 | no confirmed role in the material-byte namespace | — | OPEN |
+
+**The three byte namespaces** (tile CLASS byte, 2019 `BlockType`, stored MATERIAL byte) remain three
+different numbering schemes; see `MATERIALS.md` §1 for the full caveat.
+
+### 6.1 Material-set masks the engine tests (EXACT — each found by literal search of the 0.2.5 decompiles)
+
+- `0x100401` = {0, 10, 20}: **transparent** — air, sea water, deep water. 15 uses of the idiom
+  `(mat>>24) < 0x15 || (0x100401 >> (mat & 0x1f) & 1) == 0` (e.g. `FUN_1800fb520.condensed.c:83,99`,
+  `FUN_1800f2540:423`, `FUN_1800fd5b0:704`, `FUN_18010d0d0:161` — the building-painter foundation writer).
+- `0x100003` = {0, 1, 20}: **clearable** — an object may be placed only where every voxel of its box is in
+  this set (`FUN_1800e46d0.condensed.c:121`; also `FUN_1800e5d80:401`, `FUN_1800e5ea0:522`,
+  `FUN_18010ebd0:60`, `FUN_1804dcf70:286`).
+- The constants `0x100001` ({0,20}) and `0x268` ({3,5,6,9}) do **not** occur in any 0.2.5 decompile;
+  an earlier report's "plantable mask 0x268" was never verified and is withdrawn here.
+
+---
+
+## 7. Palette and colour rules used by the generators (EXACT unless marked CITED)
+
+- **Simplex core** `FUN_1800e2850` (577 B): input rotation `u = (0.7x − 0.7y)·0.32`, `v = (0.41x + 0.41y)·0.32`,
+  F2 = 0.3660254037844386, G2 = 0.21132486540518713, falloff `(0.5 − r²)⁴`, ×70. Ported 529/529.
+- **Earth colour** `FUN_1800e0a90` (4,857 B): site-1 `noise(x·0.015+1883, z·0.015+98984)` →
+  `{R,G,B} = a·50 + {260,120,0}`; site-2 `noise(x·0.01+431, z·0.01+873)` with amplitude `n·30+30`;
+  beach→sand blend below h=600 (`t = ((h−500)/100)²`, sand `{300,250,0}`); rock blend when `param_5 < 0.2`.
+- **Grass colour** `FUN_180112d90` (2,720 B): `rampA = ((n+1)·0.5)²` at `(x·0.005+343, z·0.005+9233)`;
+  `rampB = (0.5−h)+(n+1)·0.5` at `(x·0.02+6654, z·0.02+778)`; `rampC = (n+1)·15` at `(x·0.01+244, z·0.01+8938)`;
+  R uses `−50 − 60·hSea`.
+- **Rock colour** `FUN_1800e1d90` (2,740 B): the shared lit-RGBA coder; blends into both the terrain
+  surface and the building painter.
+- **Building palettes** (CITED from `OmegaBuilding.cpp`, addresses re-read in 0.2.5): `wallPalette`
+  `FUN_18010e420` — 12 styles (0: base 225 span 25; 1: `100+roll%100`; 2: hue-ish
+  `120+0.5v, 120+0.5(50+r), 120+0.5(255−v)`; 3: `130+50, 100+30, 50+30`; 4: `40+40`; 5: `260+30, 220+30,
+  140+30`; 6: wood `150+50, 120+30, 90+30`; 7/8: `(238,238,226)`; 9: `base+58/60/63`; default
+  `90+70 span 25`); `roofPalette` `FUN_180115260`, `trimPalette` `FUN_1801157a0`, `floorMaterial`
+  `FUN_1800e5b40`. `styleFor` (region style `FUN_180116e60`) picks the style from the tile kind and the
+  area coordinate. Packed building voxels: `0x06000000 \| halfByte(R) \| halfByte(G)<<8 \| halfByte(B)<<16`
+  (material 6, half-intensity RGB); interior air `0x00016400`, keep/crenel gaps `0x00036400` and the
+  door-object marker `0x01096400` (material 1) are sentinel words the painter writes directly.
+- **Masonry stone** `wallStoneRGB` (`0x1800e6af0` + `0x180114e20`, re-read in 0.2.1 and 0.2.5-stable
+  region): base `90 + roll(seed+708)%70`, mortar bump on `h%5==0`, lane highlights `(base+roll(seed+salt)%25)/2`
+  with salts 5323 / 123 / 223.
+- **Scenery** (trees/rocks, `web/js/scenery025.js`, CITED from `OmegaScenery.cpp`): bark
+  `260+40b, 160+roll%20+40b, 60+30b` (halved at write); broadleaf needles/leaf pigments by climate; mesa
+  body `(127,127,127)` with a top-grass cap `(96,150,66)` unless dry.
+
+---
+
+## 8. What is still OPEN (honest list)
+
+1. **Village building-kind selection** — where lot cells get kinds 5–9 / 20–24 (§3.3). The single most
+   important remaining gap for "why villages look the way they do".
+2. **~25 large Phase F emitters** (`FUN_1800f5a10` 23 KB, `FUN_1800ff3c0` 25.8 KB, `FUN_1800f2540`,
+   `FUN_1800f08c0`, `FUN_1800fd5b0`, `FUN_1800ee410`, `FUN_1804891b0`, …) are decompiled but read only at
+   call-graph level; the per-code prop logic inside them is untraced, as are ~55 second-order helpers.
+3. **Kind-8 stamp count** — `FUN_180241470` has 28 `+0x1b = 8` stores against a 42-cell gate rectangle.
+4. **Material IDs 2, 4, 7, 12–16, 18–19, 28–31** have no confirmed writer in the generator; and the
+   *display names* for 3, 8, 11 are inferred from placement, not from any string table.
+5. **Enum meaning of per-cell class bytes** (`cell[0xd]`, `cell[0x12]`, `cell[0x15]`, …): values are
+   known, names are inferred from usage.
+6. The two task thunks that drive the section generator have **no static referencers** (runtime-initialised
+   function pointers); their owning class is not recoverable statically.
+7. `FUN_18023e950`'s caller was not found; the three extra `writeVillageLots` copies were checked for
+   direct callers only.
+8. Ports: `tgen.js`'s `b110`/`waterFactor` are confirmed at algorithm level but not yet diffed
+   line-by-line against `FUN_180111db0` / `FUN_1804cb910`; the coverage, class-accumulation and
+   earth/grass colour functions are decompile-verified but not yet re-ported.
+
+---
+
+## 9. Port status of the generators in this repo
+
+| generator / rule | file | status |
+|---|---|---|
+| simplex core, warp pair, base tile evaluator | `web/js/tgen.js` | 529/529 verified against the live DLL |
+| POI placer phases | `web/js/tgen.js` (partial) + spec | decompile-verified; the two density leaves now specified, not yet merged |
+| village lot layout (`writeVillageLots`) | `web/js/omegavillage.js` | complete port of the 0.2.1 `.inc`; logic confirmed present in 0.2.5 |
+| building column painter (`buildPrimaryColumn`) | `web/js/omegabuilding.js` | complete port of `OmegaBuilding.cpp`; sub-function constants re-read in 0.2.5 |
+| wall/tower/courtyard layout + palettes | `web/js/omegawalls.js` | ported; `styleFor` = `FUN_180116e60` confirmed |
+| scenery (trees, rocks) | `web/js/scenery025.js` | ported from `OmegaScenery.cpp` |
+| landmark emitters (ellipse/band/capped fill) | `web/js/building-emitters-025.js` | kind-7 walk + colour coder ported; kinds 8/11 and 9 specified, not merged |
+| village wiring | `web/js/village-generator.js` | integration glue (lot layout → painter); not a decompiled port |
+| terrain material decision, coverage, class accumulation, earth/grass RGB | — | decompile-verified (§5.2, §6, §7), **not yet ported** |

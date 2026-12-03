@@ -1,5 +1,12 @@
 # Structures & Points of Interest — Full Catalog (0.2.5-verified, 2026-11-30)
 
+> **Reader's map (2026-12-03).** This file is the accumulated research log: the POI catalog, naming
+> grammars, fixture list, site survey and the dated decode notes (§3–§17, with errata where earlier
+> passes used the wrong binary). For the **consolidated, current picture of the structures engine** —
+> how placement is decided, how footprints are stamped, the voxel generators, every placement rule,
+> and what each material is and where it is placed — read **`docs/STRUCTURES_ENGINE.md`** first.
+> Terrain formulas live in `TERRAIN_DECOMP.md` (§13 is the verified 0.2.5 pipeline).
+
 ## Why no Tier-A content
 
 Earlier drafts of this document (and of `web/js/structures.js`) ported the 2019 Steam-era
