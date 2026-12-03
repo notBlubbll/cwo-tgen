@@ -1642,3 +1642,103 @@ site's single value) — screenshots and voxel/color-variety counts for several 
   RE-ROLL") rather than silently substituting unrelated placeholder content.
 
 Full detail: `.opencode-findings/cwo-tgen-village-generator-wiring-2026-12-02.md`.
+
+---
+
+## 16. Re-verification on the real 0.2.5 build — pipeline topology and closed gaps (2026-12-03)
+
+This section records what was re-established **after** the §14 erratum, using only the genuine 0.2.5
+project (`re\ghidra-proj\cwo025`, program SHA256 `574fe21b…`, confirmed with
+`currentProgram.getExecutableSHA256()`). Raw-call evidence: `.opencode-findings/cwo-tgen-025-callgraph-2026-12-03.md`
+and `cwo-tgen-025-pipeline-topology-2026-12-03.md` (direct `E8/E9` call sites scanned from the real
+`.text`; function bounds from `.pdata`).
+
+### 16.1 Who actually drives structure placement in 0.2.5
+
+```
+callers of FUN_18022f120 (per-tile dispatcher)                              6 direct sites
+   FUN_1804d3ab0 ×2     the section generator — the ONE terrain engine (§13)
+   FUN_1804a1ce0 ×2     the WORLD-MAP tile baker, filling the POI cache on a miss (mode 0; see 16.2)
+   sub_180159ee0 ×1, sub_18039ce30 ×1   game-loop / console-command handlers (the in-game `seed` path)
+callers of FUN_1804d3ab0 (section generator)                                2 direct sites
+   both inside FUN_1803768c0 ("drawNeighborLinks") at 0x180376163 / 0x180376243
+FUN_18022f120 ──► FUN_180114f70 (base evaluator), FUN_1802012e0 ×2 (3×3 region context),
+                  FUN_18022f2d0 ×2 (POI placer), FUN_180236130 (finalizer), FUN_180237280 (ordinary filler)
+FUN_180237280 ──► FUN_18024f9b0 (sizer), FUN_1802517f0 (plan recorder), FUN_18025a040 (stamp),
+                  FUN_180254500 (paths), FUN_1801b3e10 (wall-layout applier — its ONLY caller)
+```
+
+Two earlier claims are corrected by this: the orchestrator spec's "no caller for `FUN_1804d3ab0`
+exists anywhere" (it is called twice from `FUN_1803768c0`), and every "zero callers" result for the
+Instance-B functions (those were obtained from the 0.2.1 project, which does not contain them).
+`FUN_180114f70` has **53** direct call sites across 21 functions and `FUN_1800e2850` has **86** across 17.
+
+### 16.2 `FUN_1804a1ce0` is the world-map tile baker, not a second terrain engine
+
+A 57,839-byte function with a pipeline-shaped callee list (base evaluator ×12, coverage ×3, both
+class-accumulation twins, the POI placer, the finalizer, the per-tile dispatcher ×2, both
+landmark-shape predicates) sits alongside the section generator. It is **`plasma::world_map`**: it
+renders one world-map tile into a 1369×80×3-byte RGB relief image plus up to 64 icon sprites and
+uploads the mesh. Proof: RTTI
+`.?AV?$_Func_impl_no_alloc@…draw@world_map@plasma@@…map_tile@world_map@plasma@@…`, caller log
+strings `"[WorldMap] event=mesh_recovered tile_x=%u tile_y=%u zoom=%u failed_attempts=%u"`,
+`"initial"` / `"refresh"`, console labels `world_map_voxels_generating` etc., and the fact that the
+function contains **no voxel-writer call at all** — it only reads the section cache (`0xc0b8` stride)
+and POI cache (`0x180c0` stride) that the section generator fills. Its pipeline-shaped calls are
+**cache-miss fill**: when the map needs a section that is not generated yet, it generates that
+section with the same inlined code (9 evaluator calls at decompile lines 8296-8304 →
+`FUN_18022f2d0(…,0)` → `FUN_180236130(…,0)`), repacks the result into the 12-byte section-cache cell
+plane, sets the slot state to 2 and wakes waiters. It always passes mode 0 and never calls the
+ordinary filler `FUN_180237280`. Practical consequence: **the world map's POI icons are an independent
+read-out of the same cell-kind bytes that place structures** — the map's Phase E reads record byte
+`+0xe` (cell kind 0..0x24), maps it to an icon id through `DAT_180531a8c`, and checks the structure's
+coverage with `FUN_1804ce920(…,0x100,…)`. Full phase table, parameter meanings (`param_5` = zoom, in
+blocks per map pixel; `param_6` = 64×64 "explored" bit-mask) and payload layout:
+`.opencode-findings/cwo-tgen-engine2-fun1804a1ce0-2026-12-03.md`.
+
+The heavy helpers exist as **two compiled copies each** — one used by the section generator and the
+builders, one used only by the map baker — which is why `tools/tgen_reanchor.py` reported two
+ambiguous hits:
+
+| 0.2.1 function | copy used by engine + builders | copy used by the map baker |
+|---|---|---|
+| class accumulation (`0x4b3fd0`) | `FUN_18011a360` — 43 call sites | `FUN_1804cc390` — 1 site |
+| combine / weight map (`0x4b3560`) | `FUN_180111db0` — 31 sites | `FUN_1804cb910` — 11 sites |
+
+The copies are byte-diffed to differ **only** in RIP-relative data displacements (982 vs 981 B, 2653 vs
+2652 B), i.e. the same algorithm referencing the same constants at different addresses. Three 0.2.1
+functions have **no byte-level match at all** in 0.2.5 — "voxel colours" (`0x48ba90`), "spawn pass"
+(`0xfe0b0`) and the 0.2.1 "orchestrator" (`0x14fdd0`) — they were rewritten or removed, and the RVAs
+`docs/TERRAIN_PIPELINE.md` quotes for them must not be read as 0.2.5 addresses.
+
+### 16.3 The landmark-shape predicates — §12's "biggest structural gap" is closed
+
+`FUN_180368d60` and `FUN_1803686c0` exist at those addresses in the real 0.2.5 build, and both are
+now decompiled (`re\decomp\FUN_180368d60.condensed.c`, `FUN_1803686c0.condensed.c`). Each is a
+**noise-eroded unit-ball silhouette test**, not a box or cylinder:
+
+- signature `(p1…p9)`: `p7, p8, p9` must be strictly positive box dimensions; `p1…p6` are the query
+  point and the box centre. The normalised offsets used are `(p1−p4)/p7` and `(p2−p5)/p8`.
+- **three simplex samples** through the proven `FUN_1800e2850`, at frequencies `0.075` and `0.085`
+  (`DAT_180513250`, `DAT_1805271f0`; ≈13-18 block period) with per-axis domain offsets
+  9898 / 4374 / 7665 / 65465 / 3432.
+- the samples perturb the normalised offset vector; the predicate returns `true` when
+  `‖v‖² ≤ 1.0` (`DAT_1804fb290`). `FUN_180368d60` weights the three terms 0.5 / 0.35 / 0.35 and cubes
+  then clamps the first term to [−1, 1]; `FUN_1803686c0` uses 0.5 / 0.25 / 0.25 without the cube.
+
+Four direct callers on 0.2.5: the band builder `FUN_18036c220+0x890` and the capped-fill builder
+`FUN_18036ae60+0x923`, which use the result as a **voxel-inclusion test** (this is the silhouette that
+§12 could not determine), and two sites in the map baker, which use it only to shade a map pixel so
+the icon matches the built landmark. **Still open:** which building kind selects which predicate.
+The map path selects on record byte `+0xe == 9` → `FUN_180368d60`, otherwise `FUN_1803686c0`;
+§12's "kinds 8/11 → the first, kind 9 → the second" does not match that, and the builders' own
+kind-switches must be decompiled to settle it.
+
+### 16.4 Still open after this pass
+
+- Every "Instance-A" settlement address in §14 is still a 0.2.1 address; re-anchoring into 0.2.5 is
+  in progress (masked-instruction pattern match per function — the delta is not constant).
+- The map baker's ~6,100-line relief bake was sampled, not read linearly, and its mesh-upload callees
+  (`FUN_1804b1b80`, `FUN_1802997b0`, `FUN_18027dec0`) were not opened.
+- The "class accumulation" and "combine/weight map" *algorithms* are confirmed identical between
+  their two copies but are not themselves transcribed line-by-line here.
