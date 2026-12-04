@@ -434,7 +434,7 @@ The enum carries **no ice, slippery-ice or mud entry**, and none exists in 0.2.5
 | **6** | **Building** | the decider's surface and slope blend (`t ≥ 0.5`, lit colour `FUN_1800e1d90`); `FUN_18010fd40` frames; the landmark builders' lit voxels (`uStack_1a5 = 6`) | EXACT |
 | **7** | **Tree** | no typed-voxel writer found; trees are placed as object records (path 3) | OPEN |
 | **8** | **Leaves** | as 7. (`FUN_1800fb520` writes one literal `0x083c556e` — top byte 8, RGB 110,85,60 — as a 3-wide strip on the water surface: a water-side plant) | OPEN / EXACT write |
-| **9** | **Sand** | the decider (`p7 < 0.5 && p6 < 0.1`, replacing Ground); **and** the column fill's beach rule (`:1453` `cVar13 = '\t'`), guarded by tile class `== 0x24`, coverage `> 0.75`, a histogram lane `< 0.1`, and the type not in `{0x11, 0x13}` | EXACT |
+| **9** | **Sand** | the decider (`p7 < 0.5 && p6 < 0.1`, replacing Ground); **and** the column fill's beach rule (`:1453` `cVar13 = '\t'`), guarded by the neighbouring tile record's **byte `+0 == 0x24`**, coverage `> 0.75`, a histogram lane `< 0.1`, and the type not in `{0x11, 0x13}`. (That byte is the low byte of the packed word the evaluator writes at `FUN_180114f70:51` — `(uVar2 & 0xfffffffc) \| uVar8 << 0x22` — **not** the class byte at `+4`; what 0x24 denotes is OPEN.) | EXACT rule / byte meaning OPEN |
 | **10** | **Snow** | `FUN_1800f5a10` (×1); **and** the sea fill `0x0affffff` (top byte `0x0a`, white) written for surface-or-above voxels below y=501 — as read; whether Omega types its open sea as Snow is unresolved | EXACT value / name OPEN |
 | 11 | SnowLeaves | no writer found | OPEN |
 | 12 | Undergrowth | no writer found | OPEN |
