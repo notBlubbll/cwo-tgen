@@ -11,13 +11,25 @@
   const VOXEL_SCALE = 0.08; // world units -> scene units (576-unit chunk -> ~46 scene units)
   const DEG2RAD = Math.PI / 180;
 
-  // ── Scene state ──────────────────────────────────────────────────────────
+// ── Scene state ──────────────────────────────────────────────────────────
   let scene, camera, renderer, gridHelper, ambientLight, sunLight, fillLight, rimLight;
   let modelRoot = null;
   let chunkX = 0, chunkZ = 0;
   let wireframeMode = false, autoRotate = false, showGrid = true, showStructures = true;
   let lightingMode = "studio";
+  // View extent in WORLD units. 64 = one 16x16-voxel structure cell; the game's real
+  // ZONE is 64 cells x 16 voxels = 1024 units (STRUCTURES_ENGINE.md ss1), so 1024
+  // renders a FULL zone at once instead of one cell. Sizes cycle 64 -> 256 -> 1024.
+  const VIEW_SIZES = [64, 256, 1024];
+  let viewSizeIdx = 0;
+  let VIEW_SIZE = VIEW_SIZES[0];
   const orbit = { theta: 0.6, phi: 1.05, radius: 60, targetRadius: 60, targetTheta: 0.6, targetPhi: 1.05, target: new THREE.Vector3(), desiredTarget: new THREE.Vector3() };
+
+  // Mesh sampling pitch for the current view size. Heights are SAMPLED at this pitch
+  // (exact engine heights at each sample centre, flat-shaded between) — a full 1024x1024
+  // zone would otherwise mean 1.05M independent noise evaluations per rebuild. The HUD
+  // labels the pitch so the reduction is always visible, never silent.
+  function meshStep() { return VIEW_SIZE >= 1024 ? 4 : (VIEW_SIZE >= 256 ? 2 : 1); }
 
   const BIOME_COLORS = [
     [0x1c3f6e, "Ocean"], [0xc9b981, "Beach / Shallows"], [0x3f8a37, "Grassland"],
@@ -156,62 +168,27 @@
   // heights (the game's columns are floor(level)); smooth vertex normals; flat water
   // surface at sea level; feature tiles as objects. ─────────────────────────────────
   const BPZ = 64; // BlocksPerZone (WorldLayout.h, verbatim)
-  function buildChunkMesh(cx, cz) {
+function buildChunkMesh(cx, cz) {
     const T = window.TGen;
-    const ox = cx * BPZ, oz = cz * BPZ;
-    const N = BPZ + 1; // 65x65 samples at pitch 1 (inclusive edges)
+    const SZ = VIEW_SIZE, STEP = meshStep();
+    const ox = cx * SZ, oz = cz * SZ;
+    const N = SZ / STEP + 1; // samples at the mesh pitch (inclusive edges)
     const H = new Int32Array(N * N), C = new Float32Array(N * N * 3);
     let minH = Infinity, maxH = -Infinity, landN = 0;
-    // REAL SURFACE COLORING (2019 groundColor/harvestColors programme adapted to
-    // the decompiled envelope — climate/rock/sand/snow/paving/cave, documented):
-    // water / rock (cliffs) / sand / snow (temp+h) / grass (humidity<->dry,
-    // jungle heat) + road paving (streetAmount > 0.5, masonry) + CAVE CARVING
-    // (cliff columns with caveDensity > 0.45 get a dark 4-voxel notch = the
-    // cave-mouth carve; full below-ground CaveBuilder interiors remain a gap).
-    const WD = window.World2019;
-    const carves = new Int8Array(N * N); // cave-mouth depth per column
-    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-      const wx = ox + i, wz = oz + j;
+    // Real layers — columnLayers = FUN_18036d260 weighted window (p5 sand share, p6 = 1-p5, p7/p8 OPEN 0, p9 EXACT 0, p10 INFERRED 0).
+    const TM = window.TerrainMaterial;
+for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const wx = ox + i * STEP, wz = oz + j * STEP;
       const hq = Math.round(T.heightRaw(wx, wz)); // integer voxel height (floor(level))
       const q = j * N + i;
-      let carve = 0;
       H[q] = hq;
-      const sf = WD ? WD.surfaceInfo(wx, wz) : null;
-      let r, g, b;
-      if (sf && hq > T.SEA) {
-        // wet-under-water flood (verbatim: valleyWater > threshold floods to place level)
-        const flooded = sf.river > 0.5;
-        const hEff = hq - carve;
-        if (sf.cliffs > 0.55) {
-          const st = 0.85 + 0.15 * ((wx ^ wz) & 1);
-          r = 122 * st; g = 120 * st; b = 118 * st;                        // rock face
-          if (sf.cave > 0.45) { carve = 5; r = 52; g = 46; b = 42; }       // cave-mouth carve
-        } else if (sf.sand > 0.6 || sf.areaType === 37 /* beach */) {
-          r = 216; g = 199; b = 146;                                       // sand
-        } else if (sf.temp < 0.18 || hq > 720) {
-          r = 232; g = 236; b = 243;                                       // snow
-        } else {
-          const dry = Math.max(0, Math.min(1, 1 - sf.hum));
-          r = 150 - 60 * (1 - dry); g = 140 + 20 * (1 - dry); b = 70 - 10 * (1 - dry);
-          if (sf.temp > 0.65) { r = 60 + 30 * dry; g = 150 - 20 * dry; b = 50; } // jungle-green
-          if (flooded) { r = 110; g = 100; b = 66; }                       // wet ground
-        }
-        // ROAD PAVING (the real streetAmount masonry effect)
-        if (sf.street > 0.5 && !flooded) {
-          const pw = Math.min(1, (sf.street - 0.5) * 6);
-          r = r + (146 - r) * pw; g = g + (138 - g) * pw; b = b + (124 - b) * pw;
-        }
-      } else if (hq <= T.SEA) {
-        const wc = T.waterCol(hq, T.waterCov(wx, wz));
-        r = wc[0] * 255; g = wc[1] * 255; b = wc[2] * 255;
-      } else {
-        const lc = T.landCol(hq, wx, wz);
-        r = lc[0] * 255; g = lc[1] * 255; b = lc[2] * 255;
-      }
-      if (carve) { carves[q] = carve; H[q] = hq - carve; minH=Math.min(minH,H[q]); }
+      const layers = TM.columnLayers(wx, wz, hq).lanes;
+      const d = TM.surfaceColour(wx, wz, hq, layers);
+      const rgb = d.rgb;
       minH = Math.min(minH, hq); maxH = Math.max(maxH, hq);
       if (hq > T.SEA) landN++;
-      C[q * 3] = r / 255; C[q * 3 + 1] = g / 255; C[q * 3 + 2] = b / 255;
+      // Stored voxel colour is the half-intensity byte (FUN_1800e05e0), so the viewer renders that byte.
+      C[q * 3] = 0.5 * rgb[0] / 255; C[q * 3 + 1] = 0.5 * rgb[1] / 255; C[q * 3 + 2] = 0.5 * rgb[2] / 255;
     }
 
     // Re-base Y to the zone's own lowest voxel so the mesh sits near scene y=0 —
@@ -249,14 +226,14 @@
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, wireframe: wireframeMode });
     const mesh = new THREE.Mesh(geom, mat);
 
-    // WATER SURFACE: the game renders water voxels topping out at sea level; a
+// WATER SURFACE: the game renders water voxels topping out at sea level; a
     // transparent plane at SEA across the zone reads the same.
-    const waterGeom = new THREE.PlaneGeometry(BPZ * s, BPZ * s);
+    const waterGeom = new THREE.PlaneGeometry(SZ * s, SZ * s);
     const waterMesh = new THREE.Mesh(waterGeom, new THREE.MeshLambertMaterial({
       color: 0x2a4a8a, transparent: true, opacity: 0.62, depthWrite: false,
     }));
     waterMesh.rotation.x = -Math.PI / 2;
-    waterMesh.position.set(BPZ * s / 2, (T.SEA - baseY + 0.15) * s, BPZ * s / 2);
+    waterMesh.position.set(SZ * s / 2, (T.SEA - baseY + 0.15) * s, SZ * s / 2);
     waterMesh.userData.isWater = true;
     mesh.add(waterMesh);
 
@@ -284,8 +261,8 @@
     // per TILE (step 16, not 1) and stamp once at the tile's own centre voxel — the
     // real game's own "cell-centre anchor" convention this project already documents
     // (docs/TERRAIN_DECOMP.md §7c: "cellX*BlocksPerCell + 8, verbatim").
-    const seenTiles = new Set();
-    for (let tj = 0; tj < BPZ; tj += 16) for (let ti = 0; ti < BPZ; ti += 16) {
+const seenTiles = new Set();
+    for (let tj = 0; tj < SZ; tj += 16) for (let ti = 0; ti < SZ; ti += 16) {
       const i = ti + 8, j = tj + 8;
       const f = T.featureAt(ox + i + 0.5, oz + j + 0.5);
       if (!f) continue;
@@ -337,7 +314,7 @@
     fGeom.setIndex(fIndices);
     const feats = new THREE.Mesh(fGeom, new THREE.MeshLambertMaterial({ vertexColors: true }));
     feats.userData.voxCount = featVoxCount;
-    return { mesh, feats, triangles: indices.length / 3 + fvc / 3, cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
+    return { mesh, feats, triangles: Math.round(indices.length / 3 + fvc / 3), cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY };
   }
 
   function markerSprite(color, label, small) {
@@ -395,7 +372,7 @@
     modelRoot = new THREE.Group();
 
     const T = window.TGen, S = window.Structures;
-    const CS = BPZ; // one game ZONE (BlocksPerZone 64) is the movement unit
+    const CS = VIEW_SIZE; // the current view extent (64 = one structure cell; 1024 = a full game zone)
     const ox = cx * CS, oz = cz * CS;
     // Real, recorded 0.2.5 site witnesses only (see structures.js header) -- not a generator.
     const sites = S.sitesInRect(ox, oz, ox + CS, oz + CS);
@@ -406,7 +383,7 @@
       x0: p.minX, z0: p.minZ, x1: p.maxX, z1: p.maxZ,
       h: T.tileRec(Math.floor(p.cx / 16), Math.floor(p.cz / 16)).h,
     })));
-    const built = buildChunkMesh(cx, cz);
+const built = buildChunkMesh(cx, cz);
     modelRoot.add(built.mesh);
     modelRoot.add(built.feats);
     const structNodes = [];
@@ -454,17 +431,37 @@
           }
         }
       }
-      // cells WITHOUT a capture fall back to the real per-cell decision code
+      // cells WITHOUT a capture fall back to the real per-cell decision code.
+// meshStep>1: buildCellStructure materialises every voxel (the Set that
+      // overflowed at a 1024 view). One column per cell; per-type placeholder
+      // colour like world2019.js wallC (real colours live in the baked pieces).
       const cellX0 = Math.floor(ox / 16) - 2, cellX1 = Math.floor((ox + CS) / 16) + 3;
       const cellZ0 = Math.floor(oz / 16) - 2, cellZ1 = Math.floor((oz + CS) / 16) + 3;
+      const columnLod = meshStep() > 1;
       for (let cyz = cellZ0; cyz <= cellZ1; cyz++) for (let cxx = cellX0; cxx <= cellX1; cxx++) {
         // skip cells covered by a capture (already rendered 1:1)
         const ccx = Math.floor(cxx / 64), ccz = Math.floor(cyz / 64);
         if (WD.realCellRecords(ccx, ccz)) continue;
+        const bx = cxx * 16 - ox, by = cyz * 16 - oz;
+        if (columnLod) {
+          const type = WD.zoneBuildingType(cxx, cyz); // NONE is 0; no voxel map
+          if (!type) continue;
+          structCount++;
+          const elev = WD.buildingHeightAt(type); // no record byte; published height fills elev
+          const heightBlocks = Math.max(1, Math.round(elev / 8));
+          const col = type <= 36
+            ? [(type * 29) % 255, (type * 71) % 255, (type * 113) % 255]
+            : [104 + (type & 31) * 3, 112 + (type & 31) * 3, 88 + (type & 31) * 3];
+          for (let zb = 0; zb < heightBlocks; zb++) {
+            const wz = zb - built.baseY;
+            cRaw.push([bx, by, wz, col]);
+            cOcc.add(bx + "|" + by + "|" + wz);
+          }
+          continue;
+        }
         const st = WD.buildCellStructure(cxx, cyz);
         if (!st) continue;
         structCount++;
-        const bx = cxx * 16 - ox, by = cyz * 16 - oz;
         for (const [key, c] of st.vox) {
           const [x, y, z] = key.split(",").map(Number);
           const wx = bx + x, wy = by + y, wz = z - built.baseY;
@@ -533,18 +530,19 @@
   function updateHUD(built, sites) {
     document.getElementById("hud-title").textContent = `ZONE (${chunkX}, ${chunkZ})`;
     const T = window.TGen;
-    const ox = chunkX * BPZ, oz = chunkZ * BPZ;
+const ox = chunkX * VIEW_SIZE, oz = chunkZ * VIEW_SIZE;
     document.getElementById("info-origin").textContent = `${ox}, ${oz}`;
     document.getElementById("info-landsea").textContent = `${Math.round(built.landFrac * 100)}% / ${Math.round((1 - built.landFrac) * 100)}%`;
     document.getElementById("info-height").textContent = `${built.minH} .. ${built.maxH}`;
-    document.getElementById("info-cells").textContent = built.cells.toLocaleString();
+    document.getElementById("info-cells").textContent = built.cells.toLocaleString() +
+      ` (${VIEW_SIZE}x${VIEW_SIZE} @ mesh LOD ${meshStep()})`;
     document.getElementById("info-tris").textContent = built.triangles.toLocaleString();
     document.getElementById("info-structs").textContent = sites.length + (sites.length ? " (real)" : "");
 
     const bandCounts = [0, 0, 0, 0, 0, 0];
     const N = 8;
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-      const wx = ox + Math.round((i / N) * BPZ), wz = oz + Math.round((j / N) * BPZ);
+      const wx = ox + Math.round((i / N) * VIEW_SIZE), wz = oz + Math.round((j / N) * VIEW_SIZE);
       bandCounts[T.biomeAt(Math.round(T.heightRaw(wx, wz)))]++;
     }
     let bestI = 0; for (let i = 1; i < 6; i++) if (bandCounts[i] > bandCounts[bestI]) bestI = i;
@@ -554,7 +552,7 @@
     const WD = window.World2019;
     const genEl = (id) => document.getElementById(id);
     if (WD && genEl("gen-area")) {
-      const cxw = chunkX * BPZ + BPZ / 2, czw = chunkZ * BPZ + BPZ / 2;
+      const cxw = chunkX * VIEW_SIZE + VIEW_SIZE / 2, czw = chunkZ * VIEW_SIZE + VIEW_SIZE / 2;
       WD.height(cxw, czw, 0); // ensure the envelope is cached
       const sf = WD.surfaceInfo(cxw, czw);
       if (sf) {
@@ -602,7 +600,7 @@
         <div class="row2"><span>${Math.round(p.w)}×${Math.round(p.d)} vox</span><span>seed ${(p.nameSeed >>> 0).toString(16)}</span></div>`;
       row.addEventListener("click", () => {
         const h = p.builtHeight || 2, gy = p.builtGroundY || 0;
-        orbit.desiredTarget.set((p.cx - chunkX * BPZ) * VOXEL_SCALE, gy + h * 0.5, (p.cz - chunkZ * BPZ) * VOXEL_SCALE);
+        orbit.desiredTarget.set((p.cx - chunkX * VIEW_SIZE) * VOXEL_SCALE, gy + h * 0.5, (p.cz - chunkZ * VIEW_SIZE) * VOXEL_SCALE);
         orbit.targetRadius = Math.max(12, h * 2.2);
       });
       el.appendChild(row);
@@ -739,9 +737,9 @@
       for (let x = W / 2 - offX % cellPx; x < W; x += cellPx) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
       for (let y = H / 2 - offZ % cellPx; y < H; y += cellPx) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
     }
-    // zone rectangle (the 64x64 current-view box)
+    // rectangle tracks the current view extent; centre stays on the 64-unit game cell
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
-    const zr = BPZ / spanWorld * W;
+    const zr = VIEW_SIZE / spanWorld * W;
     ctx.strokeRect(W / 2 - zr / 2, H / 2 - zr / 2, zr, zr);
   }
 
@@ -750,7 +748,7 @@
     canvas.addEventListener("click", (e) => {
       const rect = canvas.getBoundingClientRect();
       const px = (e.clientX - rect.left) / rect.width, py = (e.clientY - rect.top) / rect.height;
-      const R = 8;
+      const R = Math.max(1, Math.round(256 / VIEW_SIZE * 8)); // click window stays a fixed world range as the view grows
       const cx = Math.round(chunkX + (px - 0.5) * 2 * R);
       const cz = Math.round(chunkZ + (py - 0.5) * 2 * R);
       loadChunk(cx, cz);
@@ -768,6 +766,14 @@
       showStructures = true; document.getElementById("btn-structures").classList.add("active");
       autoRotate = false; document.getElementById("btn-rotate").classList.remove("active");
       setLighting("studio"); document.getElementById("btn-light").textContent = "LIGHT: STUDIO";
+      viewSizeIdx = 0; VIEW_SIZE = VIEW_SIZES[0];
+      document.getElementById("btn-size").textContent = `VIEW: ${VIEW_SIZE}`;
+      loadChunk(chunkX, chunkZ);
+    });
+    document.getElementById("btn-size").addEventListener("click", () => {
+      viewSizeIdx = (viewSizeIdx + 1) % VIEW_SIZES.length;
+      VIEW_SIZE = VIEW_SIZES[viewSizeIdx];
+      document.getElementById("btn-size").textContent = `VIEW: ${VIEW_SIZE}`;
       loadChunk(chunkX, chunkZ);
     });
     const rotBtn = document.getElementById("btn-rotate");
@@ -812,7 +818,7 @@
       // random jump usually still lands somewhere with real recorded sites nearby.
       const T = window.TGen, S = window.Structures;
       const [sx, sz] = S.SURVEY_CENTER;
-      const homeX = Math.floor(sx / BPZ), homeZ = Math.floor(sz / BPZ);
+      const homeX = Math.floor(sx / VIEW_SIZE), homeZ = Math.floor(sz / VIEW_SIZE);
       loadChunk(homeX + (((Math.random() * 40) | 0) - 20), homeZ + (((Math.random() * 40) | 0) - 20));
     });
 
@@ -836,7 +842,7 @@
 
     const T = window.TGen, S = window.Structures;
     const [sx, sz] = S.SURVEY_CENTER; // real surveyed Irawen Village vicinity — see structures.js
-    let startX = Math.floor(sx / BPZ), startZ = Math.floor(sz / BPZ);
+    let startX = Math.floor(sx / VIEW_SIZE), startZ = Math.floor(sz / VIEW_SIZE);
     const hash = (location.hash || "").replace("#", "");
     if (hash.includes(",")) {
       const [hx, hz] = hash.split(",").map((s) => parseInt(s, 10));
