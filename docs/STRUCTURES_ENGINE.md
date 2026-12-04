@@ -198,12 +198,39 @@ cross streets (lowest salted score, > 5 cells Manhattan apart, validated by `rol
 `+8 ← max terrain height of the 3-wide band`; `assignRole` (`FUN_18026aff0`) fires at each street end
 with direction bytes `0x10/2` or `8/1` and height-gates links at Δ ≤ 4.
 
-### 3.3 OPEN — where building kinds are chosen
+### 3.3 Building kinds — chosen inside `writeVillageLots` (RESOLVED 2026-12-04)
 
-Which lot cell becomes a shop/inn (kinds 5–9) or a house/tower (20–24) is **not yet located**. Every
-`+0x1b` stamper read so far targets free or already-stamped lot cells and is gated on the *area* kind,
-not village membership. The likeliest home is a pass after `FUN_180254500` inside areaPass
-`FUN_180237280`.
+An earlier version of this section said the writer that gives lot cells their building kinds was
+"unlocated". That was wrong: it is **inside `FUN_1801b3e10` itself** — the function had never been read
+line-by-line in 0.2.5. Fresh decompile (`re\decomp\FUN_1801b3e10.condensed.c`, 4,284 lines). Every store
+into the structure-kind byte `+0x15` uses the variable `uVar123`, which takes these values:
+
+| line | kind | guard (the lot's edge-neighbour flags, each 0..3) |
+|---|---|---|
+| `:1402` | **9** | `uVar69 == 0 && uVar117 == 1` |
+| `:1439` | **8** | `uVar108 == 1 && uVar103 == 0` |
+| `:1491` | **12** | `uVar103 == 0 && uVar108 == 3` |
+| `:1709` | **13** | `uVar108 == 1 && uVar117 == 1` |
+| `:3098/3156/3214` | **15** | Section 4 (water-avoidance / road connection), on dry cells |
+| `:3088/3146/3204` | 0 | same blocks, when the neighbour byte `+0xf == 3` (water-class) |
+
+(The two other assignments, `:640` `uVar123 = uVar72` and `:780` `uVar123 = uVar95`, are 0/1 **reservation
+lane broadcasts**, not kinds.)
+
+**Rule:** a lot receives at most one *anchor* building, stamped on a single cell — the lot's anchor
+mirrored into its own quadrant (`switch(uVar96)` over quadrants 0..3 plus the two mirror bits, the same
+position logic as the lot-selection cascade). Its kind is decided by which sides of the lot face open
+ground. The stamp also writes `+0x14 = 0` and the u16 at `+0xe` `= 0x800`. Per-lot building kinds in 0.2.5
+are therefore **{8, 9, 12, 13, 15}** (plus 0 = cleared). Kinds 5–7 and 20–24 are **not** written here; the
+other kind bytes seen on village cells (3, 4, 5, 6, 7, 11, 27) come from `constructFamily`, `smallCluster`
+and the field-strip passes running on the same record array.
+
+`web/js/omegavillage.js` already contains this cascade verbatim (ported from the 0.2.1 `.inc`), so the port
+reproduces anchor-building kind selection; what it does not model is the later emitters' rendering.
+
+`areaPass`'s three previously unexplained callees are also settled (0.2.5 decompiles): `FUN_18024ffe0`
+(1,972 B) = the **warpedTile sampler** (calls the simplex core; no kind writes) and `FUN_180251e10`
+(9,905 B) = a helper with no kind writes.
 
 ---
 
@@ -216,7 +243,7 @@ Common stamp bytes: `+0x1b = kind`, `+0x1c = (dx&7) | ((dz&7)<<3) | (hash & 0xc0
 | POI kinds | stamper | footprint | extra writes / gates |
 |---|---|---|---|
 | 7 (CLEARING) | `FUN_180240020` | own builder | — |
-| 8 (PLATEAU) | `FUN_180241470` | 6-column × 7-row gate rectangle, **28 stamps** (vs 42 gated — unreconciled, OPEN) | area kind must be 6, 15 or 19 (mask `0x84040`); height spread ≤ 7; flat top, height copied from one cell |
+| 8 (PLATEAU) | `FUN_180241470` | **26 cells: 6 on row 0 (cols 0–5), 5 on each of rows 1, 2, 4, 5 (cols 1–5); row 3 is never stamped** — two slabs with a gap (RESOLVED 2026-12-04; the "42-cell" figure was the clearance test's extent) | area kind must be 6, 15 or 19 (mask `0x84040`); height spread ≤ 7; flat top, height copied from one cell |
 | 9 (ROCK) | `FUN_180242e00` | 3-cell L: `(x,z)`, `(x,z+1)`, `(x+2,z)` | 1-in-2 coins add a tree: `+0x14 = 7`, `+0xe = 8 + hash%11`, `+0x11 = variant+2` |
 | 0xa (TREE) | `FUN_180243270` | own builder | — |
 | 0xb / 0xc (CURRENT / SPRING) | `FUN_180243760` | 2–5 cells: lowest-hash seed, flood fill | writes the road-surface/variant fields `+0x14 &= 0xc0`, `+0x15 = kind`, `+0x16 = (x&7)+((z&7)<<3) \| (hash&0xc0)` |
@@ -245,6 +272,13 @@ centre), `FUN_18024c690` wall-code classifier (0 interior, 2..10 walls, orientat
 `FUN_18024cb40` BFS corridor carver (writes `+0x13` along the parent chain), `FUN_18024d3b0` 71%-gated
 randomised carver (depth ≤ 24, LEVEL Δ < 5, stops at a wall ring > 3 cells from the door), `FUN_18023edb0`
 wall-segment tracer (2,233 B — 19 rows × 7 lateral offsets, nearest cell with `(+0x13 & 0xfe) == 2`).
+
+**The finalizer's closing sequence (RESOLVED 2026-12-04).** `FUN_18023e950` (the 2×4 small-room stamper) had
+"no caller" in the decompiled set because its one caller is the **finalizer itself**, outside the planner's
+loop (`re\tgen-decompile\fn\FUN_180236130.condensed.c:589-603`): after the planner and rooms, the finalizer
+runs enclosure walls twice with different salts — `mix(area + 0x20267e08) % 100 < 26 → FUN_18023dc10(…, 0)`
+and `mix(area + 0x445d4a5a) % 100 < 26 → FUN_18023dc10(…, 1)` — then **unconditionally** stamps one 2×4
+small room via `FUN_18023e950`.
 
 **Instance header builder `FUN_18010ed80` (4,019 B, 14 callers):** reads the stamped centre tile and its
 8 neighbours from the 6-wide record table at `ctx+0x360` and derives the structure instance's type
@@ -434,23 +468,27 @@ different numbering schemes; see `MATERIALS.md` §1 for the full caveat.
 
 ## 8. What is still OPEN (honest list)
 
-1. **Village building-kind selection** — where lot cells get kinds 5–9 / 20–24 (§3.3). The single most
-   important remaining gap for "why villages look the way they do".
-2. **~25 large Phase F emitters** (`FUN_1800f5a10` 23 KB, `FUN_1800ff3c0` 25.8 KB, `FUN_1800f2540`,
+1. **~25 large Phase F emitters** (`FUN_1800f5a10` 23 KB, `FUN_1800ff3c0` 25.8 KB, `FUN_1800f2540`,
    `FUN_1800f08c0`, `FUN_1800fd5b0`, `FUN_1800ee410`, `FUN_1804891b0`, …) are decompiled but read only at
    call-graph level; the per-code prop logic inside them is untraced, as are ~55 second-order helpers.
-3. **Kind-8 stamp count** — `FUN_180241470` has 28 `+0x1b = 8` stores against a 42-cell gate rectangle.
-4. **Material IDs 2, 4, 7, 12–16, 18–19, 28–31** have no confirmed writer in the generator; and the
-   *display names* for 3, 8, 11 are inferred from placement, not from any string table.
-5. **Enum meaning of per-cell class bytes** (`cell[0xd]`, `cell[0x12]`, `cell[0x15]`, …): values are
+2. **Material IDs** — see §6: the generator writes 0, 1, 3, 5, 6, 8, 9, 10 (and 15/20 by test); the
+   placement of lava, poison, path, rock, sand and light-source blocks is being traced against the
+   2019 `surfaceBlock` reference (separate pass).
+3. **Enum meaning of per-cell class bytes** (`cell[0xd]`, `cell[0x12]`, `cell[0x15]`, …): values are
    known, names are inferred from usage.
-6. The two task thunks that drive the section generator have **no static referencers** (runtime-initialised
+4. The two task thunks that drive the section generator have **no static referencers** (runtime-initialised
    function pointers); their owning class is not recoverable statically.
-7. `FUN_18023e950`'s caller was not found; the three extra `writeVillageLots` copies were checked for
-   direct callers only.
-8. Ports: `tgen.js`'s `b110`/`waterFactor` are confirmed at algorithm level but not yet diffed
+5. The three extra `writeVillageLots` copies were checked for **direct** callers only (none found);
+   indirect references are unchecked.
+6. **Lot edge-flag geometry** — the four 0..3 flags that select an anchor building's kind (§3.3) are
+   known by their guard combinations, but which side of the lot each flag describes was not decoded.
+7. Ports: `tgen.js`'s `b110`/`waterFactor` are confirmed at algorithm level but not yet diffed
    line-by-line against `FUN_180111db0` / `FUN_1804cb910`; the coverage, class-accumulation and
    earth/grass colour functions are decompile-verified but not yet re-ported.
+
+**Closed since the first edition of this document:** village building-kind selection (§3.3 — it is in
+`writeVillageLots`), the kind-8 footprint (26 cells, row 3 absent), the three unexplained `areaPass`
+callees, and the caller of the 2×4 small-room stamper (the finalizer's closing sequence, §4).
 
 ---
 
