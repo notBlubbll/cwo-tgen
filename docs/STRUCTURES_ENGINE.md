@@ -381,7 +381,8 @@ no callee writes them either — so which lanterns appear on a street lamp is de
 designed roll. (Whether an earlier inlined path writes them on a path the disassembly did not attribute is
 still open.)
 
-**Flag-gated extras** (covered by fronts C and D, pending): `FUN_1800ed3d0` (`cell[10]&4`),
+**Flag-gated extras** (front-D writers verified in §5.4b; front-C emitter internals resolved in §5.4c):
+`FUN_1800ed3d0` (`cell[10]&4`),
 `FUN_1800ed010` (`cell[0x15]==0x20`), `FUN_1800ebc50` (`cell[0x17]&3`), `FUN_1800ec6f0`
 (`cell[0x17]&4`), `FUN_1800ed5e0` (`cell[10]&3`), `FUN_1800ee410` (`cell[10]&0x18`).
 
@@ -446,10 +447,26 @@ Three passes run unconditionally, once per 32×32 section, after the per-tile lo
   field exceeds a threshold (0.18; weights 0.75 / 0.25), for `cell[0xf] ∈ {0x17, 0x18}` only — 1-in-4 tile
   gate, `%3`, `%6`, `%7` — plus a few light records near the roof line.
 
-**Still open from this front** (being resolved in a follow-up pass): the storey-loop field meanings in
-`FUN_1800ff3c0`, a nearest-`'S'` distance constant, one undecoded modulus, the header-field stack aliases in
-`FUN_1800f5a10`, the inlined-noise scalings in `FUN_1800f2540`, the anchor-list consumer and the exact
-winner rule of `FUN_1800f08c0`'s dominance pass.
+**Follow-up pass (front-A-open-resolved, `.opencode-findings/cwo-tgen-emitters-A-open-resolved-2026-12-04.md`) —
+8/9 resolved:** the `FUN_1800ff3c0` storey-loop locals are **header aliases** — `local_3ec` = header+0x64
+(floor count = `ceil(cell[9]/floorHeight)`), `local_3e8` = +0x68 (`cell[0x10]` side mask), `local_3e6` = +0x6a
+(`cell[0xf]` class); classes 0x1c/0x1a override them after the header call. The nearest-`'S'` scan converts
+32.32 deltas by 2⁻³² and **skips a new record when an existing `'S'` light lies within 2.0 voxel-units**
+(squared distance < 4.0). The `'r'` upgrade gate = `storey < ceil(cell[9]/15)` AND `(mix1 % 3) != 0` AND an
+exact **4/5-probability** hash test on `M = (mix2·0xCCCCCCCD) mod 2³²` (passes iff NOT (M ≡ 3 mod 4 AND
+M>>2 ≥ 0x0CCCCCCD); measured 0.800 over 2²² values). `FUN_1800f5a10`'s stack aliases all map into the
+0xf0-byte header (+0x6a class, +0x28 roof class, +0x2c variant byte, +0x64 floor count, +0x68 side mask,
++0x24 the neighbour-is-foundation byte mask −X/+X/−Z/+Z from `FUN_180118720`, +0xe0..+0xe3 and diagonals
+neighbour class bytes). Mask `0x111f9c7ea` is a **class-value mask** (admitted neighbour classes), not a
+neighbour-position mask — the shift operand is the neighbour's class byte. `FUN_1800f2540`'s two inlined
+fields are classic 2-D simplex at `(x·0.1+1234, z·0.1+4567)` and `(x·0.24+8917, z·0.24+2311)`, combined
+`0.75A + 0.25B > 0.18`. The anchor list has **two consumers** — `FUN_18039b640`/`FUN_18039c410` ("pick one
+random building anchor inside a 16-voxel tile"; settlement-region callers) — and a **second** anchor list
+exists at `zone+0x90ad0` (stride 0x18, cap 16, written by `FUN_180162890`). `FUN_1800f08c0`'s dominance
+winner rule = **max popcount of the corner side-mask, earliest index wins ties**; mask-0 corners never win.
+**Still open from this front:** the type-byte → fixture-name mapping (asset names like `street-light.cub`,
+`wall-lantern.cub`, `fence-iron1.cub` exist and are selected by `FUN_1803a9cd0`, but its jump tables were not
+extracted) and the light-record consumer (lighting renderer).
 
 - `cell[0xf] ∈ {1,3,6,7,8,9,0xe,0xf,0x10,0x14..0x18,0x1c,0x20}` → **`FUN_1800f5a10` = `buildPrimaryColumn`**
   (23,066 B): the building painter — shell, pitched roof, floors, stairs, windows/doors, timber framing,
@@ -481,6 +498,46 @@ winner rule of `FUN_1800f08c0`'s dominance pass.
 - Nine fixed finishing passes per section, in order: `FUN_1800e2b60`, `FUN_1800f4be0`, `FUN_1800e3cc0`,
   `FUN_1800efd80`, `FUN_1800f08c0`, `FUN_1800e4cc0`, `FUN_1800ff3c0` (25.8 KB), `FUN_1800f2540`,
   `FUN_1804e5a40`.
+
+### 5.4c Front C — decoration palettes, the grid loop and the chunk lists (open questions resolved
+2026-12-04; `.opencode-findings/cwo-tgen-emitters-C-open-resolved-2026-12-04.md`)
+
+1. **Arm colours are EXACT** (`FUN_1804875c0` builds one 9-dword palette ctx shared by both calls). Low pair
+   (ctx[1..3]) = `lerp(260 + 40·u1, 150, p14)`, `lerp(160 + h2%20 + 40·u1, 100, p14)`,
+   `lerp(30·u1 + 60, 200, p14)` with `u1 = roll(h+1)%10⁶/10⁶`, `h = hash(param_4·0x165667b1 + param_5·0x27d4eb2f + 0x554d99fd)`;
+   high pair = `(0.75·paletteA + 0.25·low)·0.5`; written colour = `lerp(low, high, yfrac)·0.5` (§7.1 helper math).
+2. **The type-2/3 "grid loop" (0x1804d912c–0x1804d98cf) is a neighbour-decoration check + sub-chunk
+   materialiser, not a per-cell emitter walk.** Rectangle half-extents `a = (out[8]>>1) + floor(size) + 3`,
+   `b = 2·floor(size) + 3` (type 2: X=a/Z=b; type 3 swapped); tiles map onto 1024-voxel sectors (64×64 tiles
+   × 16 voxels), sector key hashed with murmur3 fmix64 into a 64-slot probe table at `sector+0x301800`,
+   indexing 0x180c0-stride sector records whose tile grid sits at `rec+0x1c` stride 0x18 — the same records
+   `FUN_18036d260` averages. The scan **stops early** at the first tile whose record shows decoration state
+   (`byte+0x1d != 0`, `byte+0x1c == 0xa`, or `dword+0x22 & 0x1b`); only on full completion does the single
+   type-2/3 thunk run, with the tile's own coordinates. Early stop → the per-`cell[0xe]` fallback switch runs
+   instead (the thunk is skipped).
+3. **`FUN_18048e160` pads (`param_7 < 3`) carry no angular offset:** six 0xc-byte waypoints
+   `(x = tileX, z = tileZ, y = base + shifted copies of the two height dwords)`; the five sinf/cosf pairs in
+   that path are **dead code** (sinf result discarded before cosf, no store consumes either). Only the
+   `param_7 ≥ 3` walk applies the sin/cos yaw offset.
+4. **Branch W of `FUN_180484000` is `%50` with offsets, NOT mod 7** (correction to the parent read): W2 gives
+   `A = (roll(s+3)%50 + 180, roll(s+4)%50 + 120, roll(s+5)%50 + 240)`, `B = A + (roll(s+6)%50 + 100)`; W1
+   unchanged (`A = (roll%100 + u + 150, u, roll%230 + u)`, `B = A + (roll%50 + 100)`). `FUN_180484a60` base
+   `A/B = (roll%10, roll%50+100, roll%80+50)` with the documented blend overrides; `FUN_180484f70` base
+   `A = (0, 180, 100)`, `B = (255, 320, 0)`, snow override `(220, 235, 320)` when `param_5 < 0.3`.
+5. **Sparse mode (ctx[8] = 1) is reachable — exactly one caller sets it:** `FUN_18048e160` (`cell[0xe] == 4`)
+   for its leaf arms + central blob (1-in-8 voxel skip + 50-grey path, §1.5). Every other caller stores 0.
+6. **`[rbp+0x16d8]/[dc]/[e4]` = lanes 0/1/3 of `FUN_18036d260`'s 4-float result** — area-weighted averages of
+   the sector tile-record ushorts (weight `(overlap²·2⁻³²·2⁻⁸)²`, lanes 1–3 ÷255, lane 0 raw), sampled at a
+   jittered position (`%6` jitter from the hash). The palette selector receives `t = c = lane0`, `p = lane1`,
+   `b = lane3`; the `record+0x14` bit-6 fraction accumulator is separate. Lane *semantics* stay INFERRED —
+   what writes those ushorts was not traced.
+7. **chunk+0x8b8f8 / +0x8c900 are consumed by `FUN_18031d040`** (frame-subsystem spawner): list 1 (128×0x20
+   `{bool,x,z,y}`, ±5-tile 32-voxel window around the view, dist² ≤ 128², spawn gate `% N` with N = 100 or a
+   per-type table when bool < 3) appends object records of types 110/112/114/116 into `world+0x270f68`
+   (cap 256); list 2 (64×0x28, ±3-tile window, dist² ≤ 64², 1-in-16 gate) calls `FUN_180328390` placements
+   (max 8 spawns/call, 64 total). List 1's bool is `FUN_18048be90`'s `0.5 < param_9` — i.e. Q6's lane1 — so
+   the spawn-type table is picked by "average lane1 > 0.5". Both lists are zeroed on section reset
+   (`FUN_1804e8ca0`).
 
 ### 5.5 Phase C/D guards (EXACT)
 
@@ -606,14 +663,20 @@ independent of this and stand on their own. Full evidence:
 - **Scenery** (trees/rocks, `web/js/scenery025.js`, CITED from `OmegaScenery.cpp`): bark
   `260+40b, 160+roll%20+40b, 60+30b` (halved at write); broadleaf needles/leaf pigments by climate; mesa
   body `(127,127,127)` with a top-grass cap `(96,150,66)` unless dry.
+- **Decoration palettes** (front-C resolved, details + store sites in §5.4c): `FUN_1804875c0` arm colours —
+  low pair = three `lerp(...,·, p14)` values off one hash roll, high pair = `(0.75A + 0.25·low)·0.5`;
+  `FUN_180484000` branch W = vector `%50` with offsets (180, 120)/(240)/(100) — **not mod 7**;
+  `FUN_180484a60`/`FUN_180484f70` base palettes incl. the snow override `(220, 235, 320)`.
 
 ---
 
 ## 8. What is still OPEN (honest list)
 
-1. **~25 large Phase F emitters** (`FUN_1800f5a10` 23 KB, `FUN_1800ff3c0` 25.8 KB, `FUN_1800f2540`,
-   `FUN_1800f08c0`, `FUN_1800fd5b0`, `FUN_1800ee410`, `FUN_1804891b0`, …) are decompiled but read only at
-   call-graph level; the per-code prop logic inside them is untraced, as are ~55 second-order helpers.
+1. **Second-order helpers** (~55 callees of the Phase F emitters, `FUN_1804891b0`, …) are still read only at
+   call-graph level — the main emitters themselves got line-level reads 2026-12-04 (fronts A–D, §5.4–§5.4c).
+   Three named gaps remain: the type-byte → fixture-name jump tables of `FUN_1803a9cd0` (asset names like
+   `street-light.cub` exist, mapping not extracted), the light-record consumer (lighting renderer), and any
+   writer of `cell[0x17]` bits 2/4 outside the building context (§5.4b).
 2. **Material IDs** — see §6: the generator writes 0, 1, 3, 5, 6, 8, 9, 10 (and 15/20 by test); the
    placement of lava, poison, path, rock, sand and light-source blocks is being traced against the
    2019 `surfaceBlock` reference (separate pass).
@@ -631,7 +694,10 @@ independent of this and stand on their own. Full evidence:
 
 **Closed since the first edition of this document:** village building-kind selection (§3.3 — it is in
 `writeVillageLots`), the kind-8 footprint (26 cells, row 3 absent), the three unexplained `areaPass`
-callees, and the caller of the 2×4 small-room stamper (the finalizer's closing sequence, §4).
+callees, and the caller of the 2×4 small-room stamper (the finalizer's closing sequence, §4). Also closed
+2026-12-04: the front-A/C/D follow-up question sets (§5.4a, §5.4b, §5.4c) — all but `FUN_1803a9cd0`'s name
+tables; the branch-W `%50` correction; sparse-mode reachability (`FUN_18048e160`); both chunk-list consumers
+(`FUN_18031d040`); the `cell[0xd]` = "claimed by structure" correction (§5.4b).
 
 ---
 
