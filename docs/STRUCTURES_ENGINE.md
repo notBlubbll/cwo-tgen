@@ -385,6 +385,39 @@ still open.)
 `FUN_1800ed010` (`cell[0x15]==0x20`), `FUN_1800ebc50` (`cell[0x17]&3`), `FUN_1800ec6f0`
 (`cell[0x17]&4`), `FUN_1800ed5e0` (`cell[10]&3`), `FUN_1800ee410` (`cell[10]&0x18`).
 
+### 5.4a The fixed finishing passes and the record lists they fill (line-level read 2026-12-04; front-A
+findings `.opencode-findings/cwo-tgen-emitters-A-2026-12-04.md`)
+
+Three passes run unconditionally, once per 32×32 section, after the per-tile loop
+(`re\tgen-decompile\fn\FUN_1804d3ab0.condensed.c:3265-3268`): `FUN_1800f08c0` → `FUN_1800e4cc0` →
+`FUN_1800ff3c0` → `FUN_1800f2540`.
+
+**Three record lists live in a zone**, and the emitters differ mainly in which they write:
+
+| list | location | record | capacity | written through |
+|---|---|---|---|---|
+| objects | `zone+0x88058`, count `zone+0x8b058` | 0x60 bytes | 128 (`"too many OBJECTS"`) | only `FUN_1800e46d0` |
+| lights | `zone+0x48`, count `zone+0x80048` | 0x40 bytes: `+0x00 u16 type`, `+0x08 x` (32.32), `+0x10 z`, `+0x18 y<<32`, `+0x20 f32 radius`, `+0x24 colour`, `+0x28` RGBA, `+0x38 flag` | 8192 | the finishing passes and the lamp emitters |
+| anchors | `zone+0x90c58`, count `zone+0x90d18` | 0x18 bytes | 8 | only `FUN_1800f5a10` (purpose INFERRED — a door/entry anchor list; its consumer is not yet located) |
+
+- **`FUN_1800ff3c0` (25.8 KB) writes NO voxels** — only objects and light records. It walks a 4×4 tile block
+  around the section and, per tile, lays out lamp clusters, fence posts, timber beams, corner posts, roof
+  objects and wall lamps. **Two tiles are routed differently:** a tile whose stamped kind byte
+  `cell[0x15] == 0x22` skips every feature, and `cell[0x15] == 0x24` leads to a lamp cluster
+  (`re\decomp\FUN_1800ff3c0.condensed.c:421-426`). Per-tile seed from the tile coordinates with salts
+  `+1`, `+0x12`, `+0x1f`, `+0x29`, `+0x47`, `+0x51`, `+0x11`, `+0x35` and moduli 3, 7, 10, 11, 100, 120, 150.
+  Light-record type bytes used: `'Q' 0x51`, `'R' 0x52`, `'S' 0x53`, `'T'..'W'` 0x54–0x57, `0x1c..0x1f`.
+- **`FUN_1800f08c0`** writes light records only: for every 2×2 tile quad it picks one corner of a building
+  and adds one record of type `'S'` (0x53); 1-in-4 quad gate, salts `+0x1f7`, `+0x2b`, `+0x3b`, `+0x43`.
+- **`FUN_1800f2540`** scatters green (Wet, type 3) plant voxels over building surfaces where a 2-D noise
+  field exceeds a threshold (0.18; weights 0.75 / 0.25), for `cell[0xf] ∈ {0x17, 0x18}` only — 1-in-4 tile
+  gate, `%3`, `%6`, `%7` — plus a few light records near the roof line.
+
+**Still open from this front** (being resolved in a follow-up pass): the storey-loop field meanings in
+`FUN_1800ff3c0`, a nearest-`'S'` distance constant, one undecoded modulus, the header-field stack aliases in
+`FUN_1800f5a10`, the inlined-noise scalings in `FUN_1800f2540`, the anchor-list consumer and the exact
+winner rule of `FUN_1800f08c0`'s dominance pass.
+
 - `cell[0xf] ∈ {1,3,6,7,8,9,0xe,0xf,0x10,0x14..0x18,0x1c,0x20}` → **`FUN_1800f5a10` = `buildPrimaryColumn`**
   (23,066 B): the building painter — shell, pitched roof, floors, stairs, windows/doors, timber framing,
   chimneys, round keeps. Ported from the 0.2.1-derived `OmegaBuilding.cpp` in `web/js/omegabuilding.js`
@@ -462,7 +495,7 @@ The enum carries **no ice, slippery-ice or mud entry**, and none exists in 0.2.5
 | **6** | **Building** | the decider's surface and slope blend (`t ≥ 0.5`, lit colour `FUN_1800e1d90`); `FUN_18010fd40` frames; the landmark builders' lit voxels (`uStack_1a5 = 6`) | EXACT |
 | **7** | **Tree** | no typed-voxel writer found; trees are placed as object records (path 3) | OPEN |
 | **8** | **Leaves** | the organic builder `FUN_1800e5ea0` (per-sector emitters for `cell[0xf] ∈ {0x1d,0x1e,0x1f}`): every non-zero shape voxel is written as type 8 with a per-voxel colour from `FUN_180110d90` (`re\decomp\FUN_1800e5ea0.condensed.c:493`); shapes: 0x1f a tree ring, 0x1e a ruin cross, 0x1d a canopy disc. Also `FUN_1800fb520`: a 3×3 Leaves patch `0x083c556e` on the water surface | EXACT |
-| **9** | **Sand** | the decider (`p7 < 0.5 && p6 < 0.1`, replacing Ground); **and** the column fill's beach rule (`:1453` `cVar13 = '\t'`), guarded by the neighbouring tile record's **byte `+0 == 0x24`**, coverage `> 0.75`, a histogram lane `< 0.1`, and the type not in `{0x11, 0x13}`. (That byte is the low byte of the packed word the evaluator writes at `FUN_180114f70:51` — `(uVar2 & 0xfffffffc) \| uVar8 << 0x22` — **not** the class byte at `+4`; what 0x24 denotes is OPEN.) | EXACT rule / byte meaning OPEN |
+| **9** | **Sand** | the decider (`p7 < 0.5 && p6 < 0.1`, replacing Ground); **and** the column fill's beach rule (`:1453` `cVar13 = '\t'`), guarded by a neighbouring cell's **byte `+0 == 0x24`** in the generator's own 6×6 window (`acStack_737[... * 0x18]`, no `+0x15` offset — `re\tgen-decompile\fn\FUN_1804d3ab0.condensed.c:1417-1419`), coverage `> 0.75`, a histogram lane `< 0.1`, and the type not in `{0x11, 0x13}`. What byte `+0 == 0x24` denotes is OPEN. (Do not confuse it with the **kind byte `+0x15`**: the biggest finishing pass gates props on that *different* byte — `+0x15 == 0x22` suppresses all props for a tile, `== 0x24` enables the lamp cluster, `re\decomp\FUN_1800ff3c0.condensed.c:421-426`.) | EXACT rule / byte meaning OPEN |
 | **10** | **Snow** | `FUN_1800f5a10` (×1); **and** the sea fill `0x0affffff` (top byte `0x0a`, white) written for surface-or-above voxels below y=501 — as read; whether Omega types its open sea as Snow is unresolved | EXACT value / name OPEN |
 | 11 | SnowLeaves | no writer found | OPEN |
 | 12 | Undergrowth | no writer found | OPEN |
