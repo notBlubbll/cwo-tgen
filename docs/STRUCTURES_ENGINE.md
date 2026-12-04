@@ -48,7 +48,7 @@ reanchor-unification}-2026-12-03.md`.
                                                 │
    ┌────────────────────────────────────────────┼───────────────────────────────────────────┐
    │ EMIT VOXELS (FUN_1804d3ab0, after Phase A-D)│                                          │
-   │  Phase C/D  heightmap → per-column terrain material (5 / 6 / 9, water, air)       │
+   │  Phase C/D  heightmap → per-column terrain BlockType ({3,5,6,9}, air 0, sea fill 10)       │
    │  Phase E    large landmarks:  7 → FUN_180369460, default(8,11) → FUN_18036ae60,   │
    │             9 → FUN_18036c220   (shapes = noise-perturbed ellipsoids, §5)          │
    │  Phase F    per-sector switch on cell[0xf] → ~16 prop/structure emitters,        │
@@ -78,9 +78,11 @@ half-intensity, doubled again by the renderer. Subchunk store index:
 `((y&31)<<10 | (z&31)<<5 | (x&31) | subchunk<<15) * 4` (`re\decomp\FUN_1800e0420.condensed.c:45-48`).
 
 Two sentinels the generator returns without storing (EXACT, `FUN_1800e05e0.condensed.c:36-41`):
-- `0x000000ff` → **material 0, air** — any voxel at/above the surface with `y ≥ 501`.
-- `0x0affffff` → **material 10, R=G=B=255** — any voxel at/above the surface with `y < 501`: the
-  **sea fill**. (White because the renderer tints water; the blue-channel rewrite is CITED, not re-read.)
+- `0x000000ff` → **type 0, Air** — any voxel at/above the surface with `y ≥ 501`.
+- `0x0affffff` → **type byte `0x0a` (10), R=G=B=255** — any voxel at/above the surface with `y < 501`:
+  the **sea fill**. Note the type byte is 10, which the 2019 enum calls *Snow*, while 2019 stores open water
+  as type 2 — so whether Omega types its open sea as Snow or as its own water is **unresolved**; the value
+  is reported exactly as read. (The renderer's water tint is CITED, not re-read.)
 
 A third, synthetic word is returned by the *reader* for underground cavities (EXACT,
 `FUN_1800e0420.condensed.c:52-61`): below `y=501`, a stored air (0) or sentinel-20 voxel is reported as
@@ -300,25 +302,30 @@ small room via `FUN_18023e950`.
 - **Max-surface resolver `FUN_1804e5430`** (1,514 B): walks down ≤ 31 blocks per column for the topmost
   voxel whose material ∉ {0, 0x14}, treating material 11 as transparent.
 
-### 5.2 Terrain material decision `FUN_1800e0800` (650 B) — EXACT
+### 5.2 Terrain material decision `FUN_1800e0800` (650 B) — EXACT formula; parameter meanings partly OPEN
 
-Inputs: world `y` and the six per-column property floats; the sixth is the column's **depth below the
-surface** (`param_10`). Full logic (`re\decomp\FUN_1800e0800.condensed.c:27-75`):
+Inputs: the six per-column property floats (§1.3). Full logic (`re\decomp\FUN_1800e0800.condensed.c:27-75`),
+with the constants re-read from `.rdata`:
 
 ```
-mask = (p7 < 0.5) && (p6 < 0.1)                 // cold/dry mask
-snow = mask && (0.75·mask < y)                  // high + cold  → snow line
-depth0 = snow ? 10.0 : 0.0
-base   = snow ? 9 : 5
-if (param_10 <= depth0)          → deep layer:    earth colour (FUN_1800e0a90), material = base
-else if (param_10 < 0.05 [20 under snow]) → transition: lerp lit(FUN_1800e1d90) ↔ earth,
-                                                 material = 6 if lerp ≥ 0.5 else base
-else                             → surface:      lit colour, material 6
+mask = (param_7 < 0.5) && (param_6 < 0.1)        // DAT_1804fb6e8 = 0.5, DAT_1804fe518 = 0.1
+th   = mask ? 10.0 : 0.0                          // DAT_1804fe550
+base = mask ? 9 : 5                               // 5 Ground, 9 Sand  (cVar4 = mask*4 + 5)
+if (param_10 <= th)                 → earth colour (FUN_1800e0a90), type = base
+else if (param_10 < (mask ? 0.05 : 20.0))  → lerp lit (FUN_1800e1d90) ↔ earth,
+                                             type = 6 (Building) when the lerp ≥ 0.5, else base
+else                                → lit colour (FUN_1800e1d90), type 6
 ```
 
-So within one column, from the top down: **material 6 (surface)**, a thin transition, then
-**material 5 (sub-surface ground)** — or **9** instead of 5 beneath the snow line. Names are INFERRED
-from position; the numbers and thresholds are EXACT.
+**What is certain (EXACT):** this function can only ever output **types 5, 6 and 9** — it is the 2019
+*beach / slope-blend* step, not a lava/poison/path decider. `param_6` and `param_7` are two of the smoothed
+tile-record layers (the "sand" and "steepness" weights in the 2019 reading).
+
+**What is unresolved:** what `param_10` measures. The generator feeds it from the **sixth per-column layer**
+(`World+0x170`, the water-average sampler `FUN_18036d650` — `re\decomp\FUN_1800e05e0.condensed.c:61`), not
+from world `y`; so "depth" and "y" are both provisional labels. The column fill then **overrides** this
+function's type in two places (Wet on the shoreline branch, Sand on the beach rule — see §6.1), so the
+procedural terrain types are {3, 5, 6, 9}, not only what this function emits.
 
 ### 5.3 Phase E landmarks — the ellipsoid builders (EXACT)
 
@@ -395,44 +402,86 @@ dominant-class height offset `min(1,(w−0.5)·10)·(0.75·min(1,x·0.1)+0.25)·
 
 ## 6. Materials — what is placed where, and what each ID is
 
-This section supersedes the material table in `MATERIALS.md` §3b where they differ. Method: names are
-derived from **where the 0.2.5 generator writes each material byte and which masks test it**, not from
-inherited lists. Important: the 0.2.5 generator's material byte is **not** the 2019 `BlockType` enum
-(`release/include/cube/BlockIds.h`) — that enum is a different numbering (it calls 6 "Building", 5
-"Ground", 10 "Snow"); it is listed only as CITED context and must not be used to name Omega materials.
+This section supersedes the material table in `MATERIALS.md` §3b where they differ.
 
-| ID | name (INFERRED from placement) | placed by — where | confidence |
+**The voxel's top byte is the `BlockType`** — and its numbering **is** the 2019 `BlockType` enum
+(`release/include/cube/BlockIds.h`). That was proven by earlier research (multi-constant co-occurrence in
+Omega's own classifier) and re-confirmed here: the reader tests `>> 0x18 != 0x14 && != 0` (LightSource, Air).
+*(An earlier edition of this section said the two numberings differed; that was wrong — the apparent
+"5/6 swap" came from reading 6 as "surface" when it is in fact **Building**, used for lit landmark voxels.)*
+The enum carries **no ice, slippery-ice or mud entry**, and none exists in 0.2.5 (§6.2).
+
+**How a voxel gets its type.** Three writer paths exist:
+1. *Procedural* — the section generator's column fill calls the decider `FUN_1800e0800` and writes a
+   fully composed word through the gate writer `FUN_1801143a0` (28 direct sites). The type is a **variable**
+   there, so an "immediates" census does not see it.
+2. *Typed primitives* — `FUN_180111840` (column) and `FUN_180110440` (fill box) take the type as their 10th
+   argument and OR it into the top byte (`re\decomp\FUN_180111840.condensed.c:60`). Every immediate passed at
+   their call sites is in `{0,1,2,3,4,5,10,14,19,20}`.
+3. *Object records* — trees, props and fixtures are placed as `.cub` records via `FUN_1800e46d0`, which
+   first clears the ground beneath them to **Solid (1)**.
+
+### 6.1 The material table (0.2.5, generator-side)
+
+| id | name | placed by — where | confidence |
 |---|---|---|---|
-| **0** | **Air** | returned by the generator for every surface-or-above voxel with `y ≥ 501`; clearable (`0x100003`) | EXACT |
-| **1** | **Cleared ground / feature marker** | `FUN_1800e46d0` pass 2: every air/deep-water voxel under a placed object is rewritten to material 1 (bit 19 of RGB cleared; set for tinted record types) — the "ground under a prop" marker. Also in the clearable mask | EXACT |
-| **2** | no confirmed writer in the generator | — | OPEN |
-| **3** | **Grass/foliage surface (wet low ground)** | ellipse-shell builder `FUN_180369460` paints material 3 with the grass colour `FUN_180112d90` when the class histogram's water share > 0.5 | EXACT write, name INFERRED |
-| **4** | no confirmed writer in the generator | — | OPEN |
-| **5** | **Sub-surface ground** | `FUN_1800e0800`: `param_10 ≤ depth0` (deep) → earth colour `FUN_1800e0a90`, material 5 | EXACT |
-| **6** | **Surface (grass/top layer)** | `FUN_1800e0800`: surface and the upper half of the transition → lit colour `FUN_1800e1d90`, material 6. Also the landmark builders' default paint (ellipse shell; band/capped-fill use `uStack_1a5 = 6` for their lit-coloured voxels) | EXACT |
-| **7** | no confirmed writer; appears only in record-tag masks | — | OPEN |
-| **8** | **Water-side plant (lily/reed class)** | `FUN_1800fb520`: a 3-wide strip of `0x083c556e` at the water surface on top of material 10 | EXACT write, name INFERRED |
-| **9** | **Snow-covered ground** | `FUN_1800e0800`: replaces 5 as the deep-layer material when the snow flag is set (cold mask + `0.75·mask < y`) | EXACT |
-| **10** | **Sea water** | the generator's sea fill `0x0affffff` for surface-or-above voxels below y=501; also the synthesised "cave-air" word `0x0a0000ff` returned by the reader underground; member of the transparent set {0,10,20} (`0x100401`, 15 uses) | EXACT |
-| **11** | **Transparent to the surface resolver** | `FUN_1804e5430` keeps descending through material 11 — treated as a see-through layer (leaves-like) | EXACT behaviour, name OPEN |
-| **17 / 21** | **Rock A / Rock B** | written by the chunk builder as `0x11 \| (cond<<2)` (CITED; the 0.2.5 material-decision path itself writes only 5/6/9). Variant pair via bit 2 | CITED |
-| **20** | **Deep water** | `(mat>>24) == 20` compared in `FUN_1800f08c0` and `FUN_18048cae0`; in the clearable mask {0,1,20} and the transparent set | EXACT tests, role CITED |
-| **22–27** | **Pickable plants/flowers** | harvest gate accepts exactly this range; colour read from the stored voxel (CITED) | CITED |
-| 12–16, 18–19, 28–31 | no confirmed role in the material-byte namespace | — | OPEN |
+| **0** | **Air** | the generator returns `0xff` for every surface-or-above voxel with `y ≥ 501`; clear-to-air emitters (`FUN_1800e9500`, `FUN_1800f03e0`) | EXACT |
+| **1** | **Solid** | 13 structure builders (walls/floors/frames, e.g. `FUN_1800e7e10`, `FUN_18010b4e0`); `FUN_1800e46d0` rewrites the ground under every placed object to Solid (RGB bit 19 cleared; set for tinted record types) | EXACT |
+| **2** | **Water** | fill-box emitters: `FUN_1800e3cc0`, `FUN_1800e87a0`, `FUN_1800ee410`, `FUN_1800ebc50`, `FUN_1800f5a10`, `FUN_18010ec00` | EXACT |
+| **3** | **Wet** | the column fill's shoreline branch (`FUN_1804d3ab0.condensed.c:1188` `cVar13 = '\x03'`); `FUN_1800ebc50` ×9 (pool rims); `FUN_180109680`, `FUN_180109880`, `FUN_1800f5a10`; the ellipse-shell builder paints Wet with the grass colour on low wet ground | EXACT |
+| **4** | **Grass** | `FUN_1800ea210`, `FUN_1800eaef0`, `FUN_1800f4be0`, `FUN_180108e90` (caps and lawns) | EXACT |
+| **5** | **Ground** | the decider's deep layer (`y ≤ depth0`, earth colour `FUN_1800e0a90`); `FUN_1800ea210` ×4 | EXACT |
+| **6** | **Building** | the decider's surface and slope blend (`t ≥ 0.5`, lit colour `FUN_1800e1d90`); `FUN_18010fd40` frames; the landmark builders' lit voxels (`uStack_1a5 = 6`) | EXACT |
+| **7** | **Tree** | no typed-voxel writer found; trees are placed as object records (path 3) | OPEN |
+| **8** | **Leaves** | as 7. (`FUN_1800fb520` writes one literal `0x083c556e` — top byte 8, RGB 110,85,60 — as a 3-wide strip on the water surface: a water-side plant) | OPEN / EXACT write |
+| **9** | **Sand** | the decider (`p7 < 0.5 && p6 < 0.1`, replacing Ground); **and** the column fill's beach rule (`:1453` `cVar13 = '\t'`), guarded by tile class `== 0x24`, coverage `> 0.75`, a histogram lane `< 0.1`, and the type not in `{0x11, 0x13}` | EXACT |
+| **10** | **Snow** | `FUN_1800f5a10` (×1); **and** the sea fill `0x0affffff` (top byte `0x0a`, white) written for surface-or-above voxels below y=501 — as read; whether Omega types its open sea as Snow is unresolved | EXACT value / name OPEN |
+| 11 | SnowLeaves | no writer found | OPEN |
+| 12 | Undergrowth | no writer found | OPEN |
+| 13 | Path | no writer found (the `0xd` in `FUN_180114f70` is a water *tile class*, not a block type) | OPEN |
+| **14** | **Rock** | `FUN_1800e6c10` (×6, rock frames) and `FUN_1800fcea0` (lamp posts) | EXACT |
+| 15 | — | no writer found | OPEN |
+| 16 | Ladder | no writer found | OPEN |
+| **17** | **Lava** | **no writer found in 0.2.5** — no function passes `0x11` as a block type; `LAVALANDS` exists only as a zone name | NOT FOUND |
+| **18** | **Cave** | no writer found | NOT FOUND |
+| **19** | **Poison** | `FUN_1800fd5b0`: 4×4×4 boxes of Poison at `ground − 20` inside 6×6×1 Solid frames, on a 16-block cell grid, when a neighbour tile record's `+0xe == 10`; colour `noise·0.75 + (30,20,45)`; **no light level** (the 32-bit voxel carries no light byte) | EXACT |
+| **20** | **LightSource** | 7 builders: `FUN_1800fc820` (lamp on tile class `0x13`), `FUN_1800fcea0` (post tops ×5), `FUN_1800f5a10`, `FUN_1800e6c10` (window light, gated on record `+0x11 & 3` / `& 0xc` with `& 0x10`), and via `FUN_18010b0a0` (`local_1bd = 0x14`); **no light byte** | EXACT |
+| 21, 22 | — | no writer found | OPEN |
+| 23–30 | Storey0–7Floor | no writer found (`storey + 23` is absent; only reader-side `cmp …, 0x1e` checks exist) | OPEN |
+| — | **Ice / slippery ice** | **do not exist** — no id, no flag bit, no string anywhere in the binary (every `ice` string is `device`/`service`/`sprite`; `ICE` hits are Vulkan strings, the zone name `ICEFIELDS`, and the items `ICE CREAM` / `WATER ICE`) | NOT FOUND |
+| — | **Mud** | **does not exist**; the nearest real material is **Wet (3)**, a shoreline / underwater ground type, not a slippery surface | NOT FOUND |
 
-**The three byte namespaces** (tile CLASS byte, 2019 `BlockType`, stored MATERIAL byte) remain three
-different numbering schemes; see `MATERIALS.md` §1 for the full caveat.
+### 6.2 The decider `FUN_1800e0800` — the only terrain-type formula
 
-### 6.1 Material-set masks the engine tests (EXACT — each found by literal search of the 0.2.5 decompiles)
+```
+mask = (p7 < 0.5) && (p6 < 0.1)              // p7 = steepness weight (layer 3), p6 = sand weight (layer 2)
+y ≤ (mask ? 10 : 0)        → Ground (5)     [Sand (9) when mask]   earth colour
+y <  (mask ? 0.05 : 20)    → blend lit ↔ earth; type 6 when blend ≥ 0.5, else as above
+otherwise                  → Building (6)   lit colour
+```
+It cannot produce lava, poison, path or rock. Its inputs are smoothed tile-record fields (LEVEL bytes, a
+`+0x0c` byte, a hard-wired 0, and the water average from `FUN_18036d650`) — **none is a lava or poison
+channel**, which is why 0.2.5 has no procedural lava or poison terrain.
 
-- `0x100401` = {0, 10, 20}: **transparent** — air, sea water, deep water. 15 uses of the idiom
+### 6.3 Material-set masks the engine tests (EXACT — each found by literal search of the 0.2.5 decompiles)
+
+- `0x100401` = {0, 10, 20}: **transparent** — air, Snow/sea, LightSource. 15 uses of the idiom
   `(mat>>24) < 0x15 || (0x100401 >> (mat & 0x1f) & 1) == 0` (e.g. `FUN_1800fb520.condensed.c:83,99`,
-  `FUN_1800f2540:423`, `FUN_1800fd5b0:704`, `FUN_18010d0d0:161` — the building-painter foundation writer).
+  `FUN_1800f2540:423`, `FUN_1800fd5b0:704`, `FUN_18010d0d0:161`).
 - `0x100003` = {0, 1, 20}: **clearable** — an object may be placed only where every voxel of its box is in
   this set (`FUN_1800e46d0.condensed.c:121`; also `FUN_1800e5d80:401`, `FUN_1800e5ea0:522`,
   `FUN_18010ebd0:60`, `FUN_1804dcf70:286`).
-- The constants `0x100001` ({0,20}) and `0x268` ({3,5,6,9}) do **not** occur in any 0.2.5 decompile;
-  an earlier report's "plantable mask 0x268" was never verified and is withdrawn here.
+- The constants `0x100001` and `0x268` do **not** occur in any 0.2.5 decompile; an earlier report's
+  "plantable mask 0x268" was never verified and is withdrawn.
+
+### 6.4 Caveat on "no writer found"
+
+The census covers the two typed primitives' call sites, every immediate store into their type slot, and a
+read of the main column fill. A type computed in a register from data, or written via a path not yet
+decompiled (the ~25 large Phase F emitters and the `FUN_18048xxxx` decoration emitters), would not appear
+as an immediate. The **string** and **flag** negatives — no slip/mud/ice block, no flag bit — are
+independent of this and stand on their own. Full evidence:
+`.opencode-findings/cwo-tgen-material-ids-verified-2026-12-04.md`.
 
 ---
 

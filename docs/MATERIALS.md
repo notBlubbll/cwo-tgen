@@ -1,14 +1,17 @@
 # Materials & Voxel Block Types — Full Catalog (0.2.5)
 
-> **SUPERSEDED IN PART (2026-12-03) — see `docs/STRUCTURES_ENGINE.md` §6 for the authoritative
-> material table.** That table derives each material's meaning from *where the real 0.2.5 generator
-> writes it*, which resolves this document's long-standing "mat 5: grass or rock?" contradiction:
-> neither. The terrain material decision `FUN_1800e0800` writes **6 = surface layer** (lit colour),
-> **5 = sub-surface ground** (earth colour) and **9 = snow-covered ground** — so §3b's rows for 5
-> ("Grass") and 6 ("Stone/dirt (default)") have the names swapped, and §6 item 1 is closed. The
-> generator's material byte is **not** the 2019 `BlockType` enum of §2 (a different numbering) — do
-> not carry names across. Also: `FUN_1801b3e10` in the table below is `writeVillageLots` (the village
-> lot layout), not a "wall-layout resolver".
+> **SUPERSEDED IN PART (2026-12-04) — see `docs/STRUCTURES_ENGINE.md` §6 for the authoritative
+> material table.** That table derives each material from *where the real 0.2.5 generator writes it*.
+> Key corrections to this document:
+> - The voxel's material byte **is** the 2019 `BlockType` enum of §2 (same numbering) — so §3's separate
+>   "Namespace C" table should be read against that enum, not as a third scheme. §3b's names for 5 and 6
+>   were swapped: **6 = Building** (lit landmark voxels and the slope blend), **5 = Ground** (the deep layer),
+>   **9 = Sand** (beach rule), **3 = Wet** (shoreline), **1 = Solid** (walls, and the ground cleared under
+>   every placed object). The "mat-5 grass/rock contradiction" (§6 item 1) is thereby closed.
+> - **Poison (19)** is placed by `FUN_1800fd5b0` (4×4×4 pools, no light level); **LightSource (20)** by
+>   seven lamp/post/window builders. **Lava (17), Cave (18) and Path (13) have no writer in 0.2.5**, and
+>   **ice, slippery ice and mud do not exist** (no id, flag or string) — the nearest is Wet (3).
+> - `FUN_1801b3e10` is `writeVillageLots` (the village lot layout), not a "wall-layout resolver".
 
 **UPDATE 2026-11-30 (shader-decoded colours)**: the exact RGB constants the
 scenery generators bake into every tree/rock/leaf voxel are now decoded
