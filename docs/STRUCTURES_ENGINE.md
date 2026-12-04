@@ -464,9 +464,22 @@ fields are classic 2-D simplex at `(x·0.1+1234, z·0.1+4567)` and `(x·0.24+891
 random building anchor inside a 16-voxel tile"; settlement-region callers) — and a **second** anchor list
 exists at `zone+0x90ad0` (stride 0x18, cap 16, written by `FUN_180162890`). `FUN_1800f08c0`'s dominance
 winner rule = **max popcount of the corner side-mask, earliest index wins ties**; mask-0 corners never win.
-**Still open from this front:** the type-byte → fixture-name mapping (asset names like `street-light.cub`,
-`wall-lantern.cub`, `fence-iron1.cub` exist and are selected by `FUN_1803a9cd0`, but its jump tables were not
-extracted) and the light-record consumer (lighting renderer).
+**Still open from this front:** none — both named gaps resolved 2026-12-04
+(`.opencode-findings/cwo-tgen-fixture-names-2026-12-04.md`). **The type-byte → fixture-name mapping:**
+`FUN_1803a9cd0` is a **registrar, not a switch** (60,338 B, 9061 instructions, 0 indirect jumps; it writes
+hardcoded `.cub` names into 327 sprite slots `app[K]`, stride 0x640c0 — the prior "selects names" reading is
+corrected). The real mapping is the switch at `0x180377570`: `index = type − 1`, bound `0x72`, rel32 table
+at `0x180527e7c` (**115 entries**: 88 fixed `mov ax, imm16; ret` subscripts, 27 dynamic for type `0x41..0x5b`
+which read the subscript from `object+0x30`; default `0x31` = street-light.cub). Consumer `FUN_18036de30`
+applies `slot = app[subscript]` (second-level fallback slot `0x30` = gray-cube.cub). **Light records** (same
+consumer, different lookup): `FUN_18036de30` walks `zone+0x48` stride 0x40 and uses the u16 type DIRECTLY as
+the registrar subscript — `'Q'`→lantern.cub, `'R'`→wall-lantern.cub, `'S'`→wall-torch.cub, `'T'`→inn-sign.cub,
+`'U'`→item-shop-sign.cub, `'V'`→armor-shop-sign.cub, `'W'`→weapon-shop-sign.cub, `0x1c..0x1f`→wall-ivy1..4.cub.
+Emitter object bytes all map: `0x15`→furnace, `0x16`→anvil, `0x70`→customization-bench, `0x17`→saw,
+`0x18`→workbench, `0x19`→spinning-wheel, `0x1a`→loom, `0x1b`→campfire, `0x1e`→big-iron-door, `'q'`→wood-mat,
+`'d'`→counter, `'c'`→bed, `'o'`→bedtable, `'r'`→book-shelf, `0x5f`→table, `0x20`→stool1, `0x5c`→sitting-eagle.
+**Remaining unmapped:** object types `0x41..0x5b` (per-record dynamic sprite id), and the type bytes for
+`icon-outpost.cub` / `sprites/light-chest.cub` (real strings, not referenced by the registrar).
 
 - `cell[0xf] ∈ {1,3,6,7,8,9,0xe,0xf,0x10,0x14..0x18,0x1c,0x20}` → **`FUN_1800f5a10` = `buildPrimaryColumn`**
   (23,066 B): the building painter — shell, pitched roof, floors, stairs, windows/doors, timber framing,
@@ -648,6 +661,16 @@ independent of this and stand on their own. Full evidence:
   R uses `−50 − 60·hSea`.
 - **Rock colour** `FUN_1800e1d90` (2,740 B): the shared lit-RGBA coder; blends into both the terrain
   surface and the building painter.
+- **Terrain colour port erratum (2026-12-04):** the ported authority is `web/js/terrain-material.js`
+  (smoke-tested, read from the same decompiles). Corrections to the summaries above: earth site-1 stored
+  B = `DAT_1804fe550` = 10 (constant, not `v`); beach blend = `col·t² + sand·(1−t²)` (sand at LOW height)
+  with sand = `{300+b, 250+b, 100+b}`; earth stage-E rock blend = `out·(1−r) + (r·0.5)·(rock+{220,235,320})`;
+  grass R lane = the `(hSea + rampA)` product against the DLL lane vectors (not the collapsed summary);
+  rock second octave freq = 0.04 (not 0.02) with the quintic `(sum > 1 ? 0 : 1−|sum|)⁵` and the `p8` tint
+  also multiplied by the shdup lane. `materialDecision` matches the decompile ternary exactly (mask true:
+  threshold 10 / blend while `p10 < 20`, `t = (p10−10)/10`; mask false: threshold 0 / blend while
+  `p10 < 0.05`). Still OPEN: the per-column layer aggregates (`FUN_18036d260`) are not ported — the
+  module's `columnLayers` returns zeros, so the viewer feeds inferred layers.
 - **Building palettes** (CITED from `OmegaBuilding.cpp`, addresses re-read in 0.2.5): `wallPalette`
   `FUN_18010e420` — 12 styles (0: base 225 span 25; 1: `100+roll%100`; 2: hue-ish
   `120+0.5v, 120+0.5(50+r), 120+0.5(255−v)`; 3: `130+50, 100+30, 50+30`; 4: `40+40`; 5: `260+30, 220+30,
@@ -674,9 +697,10 @@ independent of this and stand on their own. Full evidence:
 
 1. **Second-order helpers** (~55 callees of the Phase F emitters, `FUN_1804891b0`, …) are still read only at
    call-graph level — the main emitters themselves got line-level reads 2026-12-04 (fronts A–D, §5.4–§5.4c).
-   Three named gaps remain: the type-byte → fixture-name jump tables of `FUN_1803a9cd0` (asset names like
-   `street-light.cub` exist, mapping not extracted), the light-record consumer (lighting renderer), and any
-   writer of `cell[0x17]` bits 2/4 outside the building context (§5.4b).
+   Named gaps remain: fixed names for object types `0x41..0x5b` (dynamic — the sprite id is a per-record
+   `object+0x30` field, no constant in the switch), the type bytes for `icon-outpost.cub` /
+   `sprites/light-chest.cub`, and any writer of `cell[0x17]` bits 2/4 outside the building context (§5.4b).
+   (The fixture-name mapping and the light-record consumer were resolved 2026-12-04 — §5.4a.)
 2. **Material IDs** — see §6: the generator writes 0, 1, 3, 5, 6, 8, 9, 10 (and 15/20 by test); the
    placement of lava, poison, path, rock, sand and light-source blocks is being traced against the
    2019 `surfaceBlock` reference (separate pass).
@@ -689,15 +713,18 @@ independent of this and stand on their own. Full evidence:
 6. **Lot edge-flag geometry** — the four 0..3 flags that select an anchor building's kind (§3.3) are
    known by their guard combinations, but which side of the lot each flag describes was not decoded.
 7. Ports: `tgen.js`'s `b110`/`waterFactor` are confirmed at algorithm level but not yet diffed
-   line-by-line against `FUN_180111db0` / `FUN_1804cb910`; the coverage, class-accumulation and
-   earth/grass colour functions are decompile-verified but not yet re-ported.
+   line-by-line against `FUN_180111db0` / `FUN_1804cb910`; the earth/grass/rock colour chain is now ported
+   (`web/js/terrain-material.js`, §9) but its per-column layer inputs are still inferred; coverage and
+   class-accumulation are decompile-verified but not yet re-ported.
 
 **Closed since the first edition of this document:** village building-kind selection (§3.3 — it is in
 `writeVillageLots`), the kind-8 footprint (26 cells, row 3 absent), the three unexplained `areaPass`
 callees, and the caller of the 2×4 small-room stamper (the finalizer's closing sequence, §4). Also closed
 2026-12-04: the front-A/C/D follow-up question sets (§5.4a, §5.4b, §5.4c) — all but `FUN_1803a9cd0`'s name
 tables; the branch-W `%50` correction; sparse-mode reachability (`FUN_18048e160`); both chunk-list consumers
-(`FUN_18031d040`); the `cell[0xd]` = "claimed by structure" correction (§5.4b).
+(`FUN_18031d040`); the `cell[0xd]` = "claimed by structure" correction (§5.4b). Also closed 2026-12-04
+(later passes): the type-byte → fixture-name mapping (`FUN_1803a9cd0` = registrar + the `0x180377570`
+switch, §5.4a) and the light-record consumer (`FUN_18036de30`).
 
 ---
 
@@ -713,4 +740,5 @@ tables; the branch-W `%50` correction; sparse-mode reachability (`FUN_18048e160`
 | scenery (trees, rocks) | `web/js/scenery025.js` | ported from `OmegaScenery.cpp` |
 | landmark emitters (ellipse/band/capped fill) | `web/js/building-emitters-025.js` | kind-7 walk + colour coder ported; kinds 8/11 and 9 specified, not merged |
 | village wiring | `web/js/village-generator.js` | integration glue (lot layout → painter); not a decompiled port |
-| terrain material decision, coverage, class accumulation, earth/grass RGB | — | decompile-verified (§5.2, §6, §7), **not yet ported** |
+| terrain material decision, earth/grass/rock RGB | `web/js/terrain-material.js` | ported + smoke-tested 2026-12-04 (see the §7 erratum); per-column layer aggregates (`FUN_18036d260`) not yet ported — `columnLayers` returns zeros |
+| coverage, class accumulation (`FUN_180111db0`/`FUN_18011a750`/`FUN_18011a360`) | — | decompile-verified (§5.5), **not yet ported** |
