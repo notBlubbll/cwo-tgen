@@ -351,11 +351,39 @@ before stamping (shape ∩ terrain). The ellipse-shell builder paints with **mat
 on wet low ground (class histogram water share > 0.5 after `FUN_18011a360`), with **material 3** using the
 grass colour `FUN_180112d90` (`re\struct-decomp2\fn3\FUN_180369460.condensed.c:752-769`).
 
-### 5.4 Phase F — the per-sector prop/structure emitters (call-graph EXACT; per-emitter logic partly OPEN)
+### 5.4 Phase F — the per-sector prop/structure emitters (line-level read 2026-12-04; front-B findings
+`.opencode-findings/cwo-tgen-emitters-B-2026-12-04.md`)
 
-A 9-way switch on `cell[0xf]` plus flag-gated extras dispatches to ~16 emitters that share one skeleton:
-sector centre `(sx·16+8, sy·16+8)` → warp pair → biome height `round(h + 1.5)` → probe the ground voxel →
-build a 0x40-byte object record (type, scale 1.0, orientation `0xff00`, variant) → `FUN_1800e46d0`.
+A 9-way switch on `cell[0xf]` (`re\tgen-decompile\fn\FUN_1804d3ab0.condensed.c:2898`) plus flag-gated extras
+dispatches to the emitters below. All share one skeleton: the shared structure header `FUN_18010ed80`
+(a 0xf0-byte record: base heights, storey count, palette seeds and the 8 neighbours' heights/classes) →
+sector centre `(sx·16+8, sy·16+8)` → warp pair → biome height → probe the ground voxel → write.
+
+| `cell[0xf]` | emitter | what it builds (plain English) | variation |
+|---|---|---|---|
+| 1, 3, 6, 7, 8, 9, 0xe, 0xf, 0x10, 0x14–0x18, 0x1c, 0x20 | `FUN_1800f5a10` | **the building builder** (`buildPrimaryColumn` family: round keep, foundation, storey floors, windows/doors, timber framing, lanterns, signs) — all voxels Building(6) with hash-derived colours | header hash from `cell[0xb]`, `cell[0x16]`, position; salts `+0x2c4`, `+0xdf`, `+0x1bfb`, `+0x110e`, `+0x291`, `+0x20b3`, `+0x2508`, `+0x552eaa91` |
+| 4 | `FUN_1800fc580` | a standing lamp / torch post: air-filled 16×16 footprint, a footing box 10 below base, one 2×2 LightSource(20) column 6 tall | none of its own |
+| 5 | `FUN_1800fcea0` | a street-lamp post: 16×16 patterned slab, a 2×2 LightSource plinth, a Solid(1) base, up to four LightSource "lanterns", a light record `0x51`, an optional wall bracket | parity gate on the light record; **the four lantern gates read uninitialised stack** (see note) |
+| 0xb, 0xc, 0xd | `FUN_1800fbc60` | a 2×2 prop plinth: 0xb → objects `0x15`,`0x16`,`0x70`; 0xc → `0x17`,`0x18`; 0xd → `0x1a`,`0x19` | the class byte alone picks the prop set |
+| 0x11, 0x12, 0x13 | `FUN_1800fc820` | a lamp footing; **only 0x13 adds a LightSource(20) lamp column** (height `max(2, palette[1]) − 1`) | lit variant is 0x13 only |
+| 0x19, 0x1a | `FUN_1800e6c10` | a rock ruin shell with lit window slits: a Rock(14) mass (0x1a) or Rock slabs/piers (0x19), Rock window frames, LightSource slits in a diamond band | own hash; size rolls `%0x46+0x5a`, `%0x19`; which faces are lit from `cell[0x11]` bits |
+| 10 | `FUN_1800fb4c0` → `FUN_1800e9c00` | a **multi-storey house**: foundation 5 below base, stepped storeys (each `(16−2k)²`, `pitch` tall, Building(6)), interior carve, floors, a stepped roof, a roof-centre record, walls/windows/doors, brackets | storeys `hdr[0x19]`; per-storey gates on `cell[0x10]`/`cell[0x11]` bits |
+| 0x1b | `FUN_1800fb520` | water-side plant on snow: a 3×3 Leaves(8) patch `0x083c556e` on a Snow(10) surface + object record `0x5c` | variant `mix & 3` |
+| 0x1d, 0x1e, 0x1f | `FUN_1800e5ea0` | a voxel-by-voxel organic builder: 0x1f a **tree** (trunk ring of width 2.5 at a radius from `cell u16@+4` bits 6-7), 0x1e a **ruin/shrine cross**, 0x1d a **bush/canopy disc** — writes Leaves(8) and Cave(18) blocks | per-voxel shape test `FUN_1801108b0`, per-voxel colour `FUN_180110d90`, simplex-warped base height |
+
+**A second, separate switch** dispatches one more emitter: `switch((byte)puVar40[7])` with `puVar40` a
+`ushort*` (so the key is **`cell[0xe]`**), `case 10` → `FUN_1800fd5b0` (`:2753`, `:2807`). This is the
+**road / bridge footprint builder** (§6.1, Poison posts) — it is *not* the `cell[0xf] == 10` house.
+
+**Note — a latent quirk:** in `FUN_1800fcea0` the four lantern columns are gated on four stack slots
+(`rsp+0x130..0x13c`) that a capstone pass over the whole function found only ever **read**, never written, and
+no callee writes them either — so which lanterns appear on a street lamp is decided by stale stack data, not a
+designed roll. (Whether an earlier inlined path writes them on a path the disassembly did not attribute is
+still open.)
+
+**Flag-gated extras** (covered by fronts C and D, pending): `FUN_1800ed3d0` (`cell[10]&4`),
+`FUN_1800ed010` (`cell[0x15]==0x20`), `FUN_1800ebc50` (`cell[0x17]&3`), `FUN_1800ec6f0`
+(`cell[0x17]&4`), `FUN_1800ed5e0` (`cell[10]&3`), `FUN_1800ee410` (`cell[10]&0x18`).
 
 - `cell[0xf] ∈ {1,3,6,7,8,9,0xe,0xf,0x10,0x14..0x18,0x1c,0x20}` → **`FUN_1800f5a10` = `buildPrimaryColumn`**
   (23,066 B): the building painter — shell, pitched roof, floors, stairs, windows/doors, timber framing,
@@ -433,7 +461,7 @@ The enum carries **no ice, slippery-ice or mud entry**, and none exists in 0.2.5
 | **5** | **Ground** | the decider's deep layer (`y ≤ depth0`, earth colour `FUN_1800e0a90`); `FUN_1800ea210` ×4 | EXACT |
 | **6** | **Building** | the decider's surface and slope blend (`t ≥ 0.5`, lit colour `FUN_1800e1d90`); `FUN_18010fd40` frames; the landmark builders' lit voxels (`uStack_1a5 = 6`) | EXACT |
 | **7** | **Tree** | no typed-voxel writer found; trees are placed as object records (path 3) | OPEN |
-| **8** | **Leaves** | as 7. (`FUN_1800fb520` writes one literal `0x083c556e` — top byte 8, RGB 110,85,60 — as a 3-wide strip on the water surface: a water-side plant) | OPEN / EXACT write |
+| **8** | **Leaves** | the organic builder `FUN_1800e5ea0` (per-sector emitters for `cell[0xf] ∈ {0x1d,0x1e,0x1f}`): every non-zero shape voxel is written as type 8 with a per-voxel colour from `FUN_180110d90` (`re\decomp\FUN_1800e5ea0.condensed.c:493`); shapes: 0x1f a tree ring, 0x1e a ruin cross, 0x1d a canopy disc. Also `FUN_1800fb520`: a 3×3 Leaves patch `0x083c556e` on the water surface | EXACT |
 | **9** | **Sand** | the decider (`p7 < 0.5 && p6 < 0.1`, replacing Ground); **and** the column fill's beach rule (`:1453` `cVar13 = '\t'`), guarded by the neighbouring tile record's **byte `+0 == 0x24`**, coverage `> 0.75`, a histogram lane `< 0.1`, and the type not in `{0x11, 0x13}`. (That byte is the low byte of the packed word the evaluator writes at `FUN_180114f70:51` — `(uVar2 & 0xfffffffc) \| uVar8 << 0x22` — **not** the class byte at `+4`; what 0x24 denotes is OPEN.) | EXACT rule / byte meaning OPEN |
 | **10** | **Snow** | `FUN_1800f5a10` (×1); **and** the sea fill `0x0affffff` (top byte `0x0a`, white) written for surface-or-above voxels below y=501 — as read; whether Omega types its open sea as Snow is unresolved | EXACT value / name OPEN |
 | 11 | SnowLeaves | no writer found | OPEN |
@@ -443,8 +471,8 @@ The enum carries **no ice, slippery-ice or mud entry**, and none exists in 0.2.5
 | 15 | — | no writer found | OPEN |
 | 16 | Ladder | no writer found | OPEN |
 | **17** | **Lava** | **no writer found in 0.2.5** — no function passes `0x11` as a block type; `LAVALANDS` exists only as a zone name | NOT FOUND |
-| **18** | **Cave** | no writer found | NOT FOUND |
-| **19** | **Poison** | `FUN_1800fd5b0`: 4×4×4 boxes of Poison at `ground − 20` inside 6×6×1 Solid frames, on a 16-block cell grid, when a neighbour tile record's `+0xe == 10`; colour `noise·0.75 + (30,20,45)`; **no light level** (the 32-bit voxel carries no light byte) | EXACT |
+| **18** | **Cave** | written by the organic builder `FUN_1800e5ea0` for shape voxels of kind 3 (`re\decomp\FUN_1800e5ea0.condensed.c:495` `uVar16 = 0x12;`) — i.e. the ruin-cross / canopy builder uses type 18 for its solid "structural" voxels. **Corrected 2026-12-04** (previously listed as "no writer found"). Its *name* ("Cave") is the 2019 enum's; what this shape-3 voxel represents in-game is INFERRED | EXACT write / name INFERRED |
+| **19** | **Poison** | `FUN_1800fd5b0` — **not pools** (corrected 2026-12-04): this emitter is a **road / bridge footprint builder**, dispatched on `cell[0xe] == 10` (`switch((byte)puVar40[7])`, `gen:2753/2807`). It lays a sloped Solid(1) roadway with a per-voxel colour ramp, Solid 6×6 piers, and **Poison posts**: two **4×4** posts at the roadway's ends, from ramp-bottom up to `surface − 20` (`:371`, `:420`), or — on a 1-in-2 roll — two **2×2** Poison posts (`:501-534`). It also places torch light-records of type `0x30`. Colour `noise·0.75 + (30,20,45)`; **no light level** on the poison itself. | EXACT |
 | **20** | **LightSource** | 7 builders: `FUN_1800fc820` (lamp on tile class `0x13`), `FUN_1800fcea0` (post tops ×5), `FUN_1800f5a10`, `FUN_1800e6c10` (window light, gated on record `+0x11 & 3` / `& 0xc` with `& 0x10`), and via `FUN_18010b0a0` (`local_1bd = 0x14`); **no light byte** | EXACT |
 | 21, 22 | — | no writer found | OPEN |
 | 23–30 | Storey0–7Floor | no writer found (`storey + 23` is absent; only reader-side `cmp …, 0x1e` checks exist) | OPEN |
