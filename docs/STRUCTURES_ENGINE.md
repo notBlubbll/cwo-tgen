@@ -385,6 +385,39 @@ still open.)
 `FUN_1800ed010` (`cell[0x15]==0x20`), `FUN_1800ebc50` (`cell[0x17]&3`), `FUN_1800ec6f0`
 (`cell[0x17]&4`), `FUN_1800ed5e0` (`cell[10]&3`), `FUN_1800ee410` (`cell[10]&0x18`).
 
+### 5.4b The flag bits — writer → condition → meaning (verified 2026-12-04; front-D findings
+`.opencode-findings/cwo-tgen-emitters-D-open-resolved-2026-12-04.md`)
+
+The front-D emitters read a stack plane of 0x18-stride records that `FUN_1804d3ab0` fills by calling the
+per-tile dispatcher `FUN_18022f120` and then copying each cell **1:1, 24 bytes at the same offsets** (capstone
+at `0x1804d44b4-0x1804d44cf`: a 16-byte `vmovdqu` plus an 8-byte `mov`) — so a writer's byte offset is
+exactly the reader's byte offset. (`puVar40` is a `ushort*`, so `puVar40[10]` is byte `+0x14` — the same
+byte the callees test as `cell[0x14]`.)
+
+| flag | writer (file:line) | condition | meaning |
+|---|---|---|---|
+| `cell[0x14] & 4` | `FUN_180376ab0:717` `& 0xe0 \| 4` (also `FUN_180254500:342` `& 0xf8 \| 4`) | the neighbour cell is empty (`+0x15 == 0`, `+0xe == 0`, `+0x12 == 0`) and `cell[0xd] ∉ {2,3,5,6,7,8,9}` | **reserved for one small prop** → `FUN_1800ed3d0` places it |
+| `cell[0x14] & 1`, `& 2` | `FUN_180376ab0:739` `\| bVar65`, with `bVar65 = (local_54 == 0) + 1` (`:730`); `| 3` at `:973-1015` | same empty-cell gate, and the cell is not already prop-reserved | **road axis flags**: 1 = one axis, 2 = the other, 3 = a crossroads (bit 1 → z-row, bit 2 → x-row, from the reader `FUN_1800ed5e0:81/:216`) |
+| `cell[0x14] & 8`, `& 0x10` | `FUN_18023cac0:305-309` (cousin `FUN_180361770:307-311`) | lawn cells only: `& 8` ← hash bits 0-1, `& 0x10` ← hash bits 2-3, independently | **two hedge-row orientation bits** on lawn cells |
+| `cell[0x15] == 0x20` | `FUN_18023cac0:301-302` | the lot-interior test (an edge ring of width 2–3); the same stamp writes `+0xd = 1` | **a lawn / yard cell of a town lot** (empty interior; carries the salt byte the scatter pass uses) |
+| `cell[0x17] & 3`, `& 4` | writers exist only in the **building / storey** context: `FUN_180376ab0:319` `+0x17 = 1`; `:414-415` a storey-progress mask | none found that sets bits 2 or 4 in the shore-bench / prop-edge sense the readers use | **still INFERRED** — a multi-purpose byte; on building cells it is the storey-progress mask |
+
+**The `cell[0xd]` tag — correction to earlier docs.** A whole-corpus scan shows record byte `+0xd` is written
+by **structure-placement code only**: `writeVillageLots` (`FUN_1801b3e10`, eight sites `= 2` — the walk origin
+and the Section-4 water/road blocks), the neighbour-link drawer `FUN_180376ab0:570` `= 2` (building anchor),
+the corridor stampers (`FUN_1803601b0`, `FUN_18024d3b0`, `FUN_180372050`) `= 2` or `= 4`, and the courtyard
+`FUN_18023cac0:304` `= 1` (lawn interior). The base tile evaluator never writes it. Readers then hard-block
+`(cell[0xd] & 0xfe) == 2` from roads, props and scatter. So **value 2 means "claimed by a structure / lot
+border", not "water"** — the earlier "water tile" reading of this byte is withdrawn. (The same byte also
+carries a continuous 0–255 **blend** value in unstamped cells: the POI placer writes one at
+`FUN_18022f2d0:462` from a blended float — so the byte has two roles depending on whether a stamper has
+touched the cell. This is why the weight-aggregate code can use `(&0xd & 0xfe) == 2` as its "water-class"
+test: in the terrain path that tag is what suppresses height near claimed cells; the plain-English "water
+share" label in §5.5 and `tgen.js` should be read as "claimed/lowland share".)
+
+**A residual caution:** the exact z-vs-x assignment of road bits 1 and 2 beyond the reader quotes, and any
+writer of `cell[0x17]` bits 2/4 outside the building context, were not checked.
+
 ### 5.4a The fixed finishing passes and the record lists they fill (line-level read 2026-12-04; front-A
 findings `.opencode-findings/cwo-tgen-emitters-A-2026-12-04.md`)
 
