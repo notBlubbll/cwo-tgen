@@ -8,6 +8,12 @@
 (function () {
   "use strict";
 
+  // Dev diagnostic trap (read-only): record uncaught errors for live verification.
+  window.__errs = [];
+  window.addEventListener("error", function (e) {
+    window.__errs.push((e.message || "?") + " @" + (e.filename || "?").split("/").pop() + ":" + e.lineno);
+  });
+
   const VOXEL_SCALE = 0.08; // world units -> scene units (576-unit chunk -> ~46 scene units)
   const DEG2RAD = Math.PI / 180;
 
@@ -211,15 +217,11 @@ for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const layers = TM.columnLayers(wx, wz, hq).lanes;
       const d = TM.surfaceColour(wx, wz, hq, layers);
       const rgb = d.rgb;
-      // Roads: the worldgen flattens them into the height (streetAmount) but
-      // nothing drew them. Blend toward the packed path colour where strong.
-      const surf = window.World2019 && window.World2019.surfaceInfo(wx, wz);
-      if (surf && surf.street > 0.12) {
-        const t = Math.min(1, (surf.street - 0.12) / 0.5);
-        rgb[0] = rgb[0] * (1 - t) + 168 * t;
-        rgb[1] = rgb[1] * (1 - t) + 150 * t;
-        rgb[2] = rgb[2] * (1 - t) + 112 * t;
-      }
+      // Roads: NO LONGER a continuous streetAmount colour blend (world2019's field is
+      // an approximation the 2026-12-04 roads RE disproved — F-divergence D1,
+      // .opencode-findings/cwo-roads-seeding-decompile-2026-12-04.md:341). The road
+      // source is now the discrete stamped-cell net in roadnet025.js, rendered as
+      // surface voxels on the `roads` mesh below (FUN_1800ed5e0 strip rules).
       // Caves (caves025.js = the FUN_1804d3ab0 column carver): a carved column
       // shows the cave floor colour instead of the surface.
       if (window.Caves025) {
@@ -378,6 +380,35 @@ const occ = new Set();
         }
       }
     }
+    // REAL discrete road cells (roadnet025.js): village ring/cross-street stamps
+    // (FUN_180254500 stores, F:135-157) + seam corridors (FUN_180376ab0 axis bits,
+    // F:202-214) consumed by the FUN_1800ed5e0 strip rules (D:81-349). One flat
+    // paving cap per stamped cell + object-record props (types 5-8) on the strip
+    // centre lines — discrete geometry, not a per-voxel field loop.
+    let roadCellCount = 0;
+    if (window.RoadNet025) {
+      const RN = window.RoadNet025;
+      // Heights snap to THIS mesh's LOD grid so paving sits flush on the terrain.
+      const heightAtMesh = (wx, wz) => {
+        const gi = Math.min(N - 1, Math.max(0, Math.round((wx - ox) / STEP)));
+        const gj = Math.min(N - 1, Math.max(0, Math.round((wz - oz) / STEP)));
+        return H[gj * N + gi];
+      };
+      const roadCells = RN.cells(ox, oz, ox + SZ, oz + SZ);
+      roadCellCount = roadCells.length;
+      for (const rc of roadCells) {
+        const vox = RN.surface(rc.cx, rc.cz, { heightAt: heightAtMesh, sea: T.SEA });
+        for (const v of vox) {
+          const x0 = (v.x - ox) * s, z0 = (v.z - oz) * s;
+          // +0.02 scene-units (~1/4 voxel): the paving cap would otherwise be exactly
+          // COPLANAR with the terrain column top face and lose the depth test.
+          const y0 = (v.y - baseY) * s + 0.02;
+          rPositions.push(x0, y0, z0, x0, y0, z0 + s, x0 + s, y0, z0 + s, x0 + s, y0, z0);
+          for (let k = 0; k < 4; k++) rColors.push(v.c[0] / 255, v.c[1] / 255, v.c[2] / 255);
+          rIndices.push(rvc, rvc + 1, rvc + 2, rvc, rvc + 2, rvc + 3); rvc += 4;
+        }
+      }
+    }
     const roads = new THREE.Mesh(
       (() => { const g = new THREE.BufferGeometry();
         g.setAttribute("position", new THREE.Float32BufferAttribute(rPositions, 3));
@@ -385,7 +416,7 @@ const occ = new Set();
         g.setIndex(rIndices); return g; })(),
       window.TerrainShader.terrainMaterial());
 
-    return { mesh, feats, roads, triangles: Math.round(indices.length / 3 + fvc / 3 + rvc / 3), cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY, heights: H, pitch: STEP, samples: N };
+    return { mesh, feats, roads, triangles: Math.round(indices.length / 3 + fvc / 3 + rvc / 3), cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY, heights: H, pitch: STEP, samples: N, roadCells: roadCellCount };
   }
 
   function markerSprite(color, label, small) {
@@ -908,10 +939,11 @@ const WD = window.World2019;
         } else {
           const tint = (sf && sf.biome >= 0 && MAP_BIOME_RGB[sf.biome]) || MAP_BIOME_UNKNOWN;
           r = tint[0]; g = tint[1]; b = tint[2];
-          if (sf && sf.street > 0.2) {   // the road network, brown like the game map
-            const t = Math.min(1, (sf.street - 0.2) / 0.6);
-            r += (152 - r) * t; g += (112 - g) * t; b += (72 - b) * t;
-          }
+          // Roads: NO continuous sf.street blend here any more — the map's road layer
+          // is drawn below from the same discrete stamped-cell source as the 3D view
+          // (roadnet025.js; the field approximation was disproved by the 2026-12-04
+          // roads RE, F-divergence D1). Brown keeps the legacy map-road hue (old
+          // blend target 152,112,72).
         }
         // hillshade against a NW light so ridges read like the game map (west/north
         // neighbours are already in Hh on the row-major walk)
@@ -940,6 +972,26 @@ const WD = window.World2019;
     vg.addColorStop(1, "rgba(0,0,0,0.55)");
     ctx.fillStyle = vg;
     ctx.fillRect(mx, my, side, side);
+
+    // Discrete road cells (roadnet025.js — village ring/cross stamps + seam corridors):
+    // one rect per stamped 16-unit cell, so the map shows the real stamped geometry
+    // (discrete chains), never a continuous smear. Cheap: cells() is cache-backed and
+    // this is pure fillRect over a few hundred cells at most.
+    if (window.RoadNet025) {
+      const rcList = window.RoadNet025.cells(ox, oz, ox + MAP_SPAN, oz + MAP_SPAN);
+      if (rcList.length) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(mx, my, side, side); ctx.clip();
+        const cellPx = Math.max(1.5, (16 / MAP_SPAN) * side);
+        for (const rc of rcList) {
+          const px = mx + ((rc.wx0 - ox) / MAP_SPAN) * side;
+          const py = my + ((rc.wz0 - oz) / MAP_SPAN) * side;
+          ctx.fillStyle = (rc.srcs.length === 1 && rc.srcs[0] === "seam") ? "#96703f" : "#a87f4a";
+          ctx.fillRect(px, py, cellPx, cellPx);
+        }
+        ctx.restore();
+      }
+    }
 
     ctx.save();
     ctx.beginPath(); ctx.rect(mx, my, side, side); ctx.clip(); // markers stay in the frame
@@ -1139,4 +1191,22 @@ bindToolbar();
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
+
+  // Read-only dev hook for live verification sessions (snapshots closure state).
+  window.__cwoDbg = function () {
+    return {
+      hasRoot: !!modelRoot,
+      rootKids: modelRoot ? modelRoot.children.map(function (c) {
+        return c.type + (c.userData && c.userData.voxCount !== undefined ? ":" + c.userData.voxCount : "") +
+          (c.geometry && c.geometry.attributes.position ? "(" + (c.geometry.index ? c.geometry.index.count / 3 : 0) + "tri)" : "");
+      }) : [],
+      cam: camera ? [Math.round(camera.position.x), Math.round(camera.position.y), Math.round(camera.position.z)] : null,
+      tgt: orbit ? [Math.round(orbit.target.x * 10) / 10, Math.round(orbit.target.y * 10) / 10, Math.round(orbit.target.z * 10) / 10] : null,
+      rad: orbit ? Math.round(orbit.radius * 10) / 10 : null,
+      showStructures: showStructures, mapMode: mapMode, VIEW_SIZE: VIEW_SIZE,
+      inScene: !!(modelRoot && scene && scene.children.indexOf(modelRoot) >= 0),
+      sceneKids: scene ? scene.children.length : -1,
+      errs: (window.__errs || []).slice(-6),
+    };
+  };
 })();

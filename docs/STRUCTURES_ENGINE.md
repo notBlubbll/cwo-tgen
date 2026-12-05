@@ -213,8 +213,15 @@ into the structure-kind byte `+0x15` uses the variable `uVar123`, which takes th
 | `:1439` | **8** | `uVar108 == 1 && uVar103 == 0` |
 | `:1491` | **12** | `uVar103 == 0 && uVar108 == 3` |
 | `:1709` | **13** | `uVar108 == 1 && uVar117 == 1` |
-| `:3098/3156/3214` | **15** | Section 4 (water-avoidance / road connection), on dry cells |
-| `:3088/3146/3204` | 0 | same blocks, when the neighbour byte `+0xf == 3` (water-class) |
+| `:3098/3156/3214` | **15** | Section 4 (water-avoidance / road connection), on dry cells — written to record **`+0xf`** (the metric/door-kind byte), NOT the kind byte `+0x15` |
+| `:3088/3146/3204` | 0 | same blocks, when the neighbour byte **`+0x15 == 3`** (water-class) |
+
+**Offset correction (2026-12-05, `.opencode-findings/cwo-roads-seeding-decompile-2026-12-04.md` §2.3):** an
+earlier reading had the two offsets **swapped** for these Section-4 rows. Evidence: at `:3085` the test is
+`*(char *)(lVar115 + 0xf) == 3` with `lVar115 = (param_6+6)+rec*0x18`, i.e. it reads record byte **`+0x15`**
+(the structure-kind byte); at `:3102` the write is `*(lVar115 + 9) = uVar123`, i.e. record byte **`+0xf`**. So
+kinds 15/0 are written to `+0xf` and the water-class test reads `+0x15 == 3`. Consequence: `+0xf = 0xf` is
+exactly the Phase-F class byte the emitter switch tests.
 
 (The two other assignments, `:640` `uVar123 = uVar72` and `:780` `uVar123 = uVar95`, are 0/1 **reservation
 lane broadcasts**, not kinds.)
@@ -558,9 +565,16 @@ Height is rejected (`terrain_generation_rejected`, `invalid_height`) when outsid
 (`DAT_18053400c / 534008`) or `|x| > 0x7f7fffff`. Phase D slope: `500.0` is the rounded-slope bound;
 the per-axis blend threshold is **2.5** (`DAT_1804fe700`), bias −2.0. Biome aggregates feeding the
 columns: `FUN_180111db0` (5-float weight aggregate; kernel weight `(overlap²)·(2⁻³²·1/256)`,
-dominant-class height offset `min(1,(w−0.5)·10)·(0.75·min(1,x·0.1)+0.25)·(classH/classW)`), `FUN_18011a750`
-(5-channel histogram on `cell+0x12`), `FUN_18011a360` (7-channel on `cell+0xd` + water-edge blend
-`(f·(−0.125)+1)²·(3−2f)`, `f = √(dx²+dy²)`, guard `f < 64`).
+dominant-class height offset `min(1,(w−0.5)·10)·(0.75·min(1,x·0.1)+0.25)·(classH/classW)` — **corrected
+2026-12-05:** no inner `min(1,x·0.1)` term exists; see `.opencode-findings/cwo-terrain-gen-decompile-2026-12-04.md`),
+`FUN_18011a750` (5-channel histogram on `cell+0x12`), `FUN_18011a360` (7-channel on `cell+0xd` + water-edge
+blend `(f·(−0.125)+1)²·(3−2f)`, `f = √(dx²+dy²)`, **guard is `d² < 64`, i.e. `d < 8`** — the earlier "f < 64"
+reading conflated squared distance with distance). **Port divergence (2026-12-05):** `tgen.js`'s `b110` runs
+its height/width terms on fabricated constants and dead fields (`i5={4,16,48,112}`, `b6≡0`, `typ≡0`,
+noise-derived `zt`/`b13`) where the real `FUN_180111db0` consumes live record bytes (`+0x00` LEVEL, `+0x0a` s8,
+`+0x0c`, `+0xd`/`+0xf` kind gate incl. the `{1,0x1c}` mask set, `+0x12` class switch, `+0x13` flag) — the
+viewer's aggregate is a stand-in until the per-cell property records are ported (same case-(b) gap as
+`columnLayers`).
 
 ---
 
