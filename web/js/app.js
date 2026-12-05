@@ -512,6 +512,9 @@ const occ = new Set();
     const STRUCT_SCALE = VOXEL_SCALE * 8; // structure-builder.js's "block unit" ~= 8 world voxels
 
     if (showStructures) {
+      // WHY: the structure layers read captured records + generator caches whose failure
+      // must not blank the scene — isolate them so terrain/features/roads still re-scene.
+      try {
       // LAYER 1 — THE REAL 0.2.5 TGEN CELL RECORDS (no hand-shaping): each 1024-unit
       // cell's captured FUN_18022f120 output renders 1:1 — 64x64 24-byte records,
       // byte[22]=kind (POIs 1-36 / decorated 37-255), byte[4]=elevation, rendered
@@ -644,6 +647,11 @@ const occ = new Set();
         pin.scale.set(1.2 * VOXEL_SCALE, 6 * VOXEL_SCALE, 1.2 * VOXEL_SCALE);
         pin.position.set(localX, groundY + 3 * VOXEL_SCALE, localZ);
         modelRoot.add(pin);
+      }
+      } catch (err) {
+        // Surface, never swallow: a structure-layer throw degrades this rebuild to
+        // terrain + features + roads (still re-scened below) instead of aborting it.
+        console.error("[loadChunk] STRUCTURES layer failed; rebuilt terrain + features + roads only:", err);
       }
     }
 
