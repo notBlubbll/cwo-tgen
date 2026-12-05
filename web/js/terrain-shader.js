@@ -64,7 +64,7 @@
 
     void main() {
       vec3 light = vSun + AMBIENT;
-      light *= 0.5;                                   // official solid.frag scales by color.w*0.5; our vertex colour is vec3 (alpha 1)
+      light *= 1.0;                                   // official solid.frag: light *= (vColor.a)*0.5 with the alpha byte 255 → 1.0 (our vec3 colour has no alpha)
       vec3 rgb = vColor.rgb * clamp(light, 0.0, 1.0);
       rgb += (1.0 - rgb) * WHITE;
 

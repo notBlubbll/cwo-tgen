@@ -385,12 +385,14 @@ function buildChunkMesh(cx, cz) {
         const cave = window.Caves025.carve(wx, wz, hq);
         if (cave.voxels.length) {
           const fc = cave.voxels[0].c;
-          sr = fc[0] * 2; sg = fc[1] * 2; sb = fc[2] * 2;
+          sr = fc[0]; sg = fc[1]; sb = fc[2];   // cave colours are already stored halved
         }
       }
       minH = Math.min(minH, hq); maxH = Math.max(maxH, hq);
       if (hq > T.SEA) landN++;
-      RGB[q * 3] = sr; RGB[q * 3 + 1] = sg; RGB[q * 3 + 2] = sb;
+      // Voxel words store HALF-intensity bytes (FUN_1800e05e0:112-126 —
+      // min(255, max(0, 0.5·c))); solid.vert doubles them back (inColor*2).
+      RGB[q * 3] = sr * 0.5; RGB[q * 3 + 1] = sg * 0.5; RGB[q * 3 + 2] = sb * 0.5;
     }
     const msGrid = performance.now() - t0;
 

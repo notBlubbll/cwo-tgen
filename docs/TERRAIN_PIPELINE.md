@@ -180,9 +180,18 @@ method). ~~0.2.1 `FUN_18045b110` (column height blend, 3×3-tile window) → 0.2
 > **ERRATUM (2026-12-03).** `0x449470` is not a function entry either; it is interior to
 > `FUN_180448700` (29,794 B), another colour-table generator with the signature
 > `void (undefined8 *param_1, uint param_2, undefined8 *param_3)` and no 37×37 grid and no
-> 80-layer loop. The function a real client calls to turn tile records into terrain voxels is
-> the terrain sampler `FUN_1804a1ce0` (see `TERRAIN_DECOMP.md` §13). The statement that
-> `tgen.js`'s 37×37 sampling footprint "mirrors" the native sampler is unverified.
+> 80-layer loop. ~~The function a real client calls to turn tile records into terrain voxels is
+> the terrain sampler `FUN_1804a1ce0`.~~
+>
+> **CORRECTED 2026-12-05:** `FUN_1804a1ce0` is the **world-map tile baker** (`plasma::world_map`,
+> 57,839 B — renders one map tile as RGB, 37×37 × 80 layers; `TERRAIN_DECOMP.md` §13.1/§13.7) —
+> it is the MINIMAP path, not the terrain voxel writer. The real terrain voxel write path is
+> `FUN_180114510` (735 B): the first write into an untouched 32³ subchunk materialises **all**
+> its voxels through the on-demand generator `FUN_1800e05e0`, then overwrites the one voxel
+> (`TERRAIN_DECOMP.md` §13.5). Voxel reads synthesise cave/water air (`FUN_1800e0420`: below
+> y=501, air or sentinel-20 returns fake `0xa0000ff` = material 10). **The per-voxel strata and
+> colours therefore come from `FUN_1800e05e0`, which the viewer has NOT ported** — it substitutes
+> per-column `surfaceColour`. (`FUN_1801143a0` is only a gate + change counter.)
 
 ~~0.2.1 `FUN_180433560` (37×37 columns × 80 layers × 3B RGB) → 0.2.5 RVA **`0x449470`**
 (`+0x15f10`).~~ (withdrawn — see erratum)
