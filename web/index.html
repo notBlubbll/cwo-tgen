@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CWO-TGEN — Cube World Omega Terrain &amp; Structure Generator</title>
   <link rel="stylesheet" href="css/style.css">
+  <style>
+    /* MAP view — full-panel canvas stacked over the 3D view (js/app.js draws it) */
+    #map-canvas { display: none; position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+  </style>
 </head>
 <body>
   <div id="loading">
@@ -46,13 +50,14 @@
     <main class="viewport-wrap cw-panel">
       <div id="viewport">
         <canvas id="viewer-canvas"></canvas>
+        <canvas id="map-canvas"></canvas>
         <div class="hud-overlay cw-panel">
           <h2 id="hud-title" class="px">CHUNK (0, 0)</h2>
           <p id="hud-sub" class="px-s">REAL 0.2.5 TERRAIN · 1 ZONE = 64×64 UNITS (1x VOXELS)</p>
         </div>
         <button type="button" class="cw-btn nav-arrow nav-prev" id="btn-prev" title="West (←)">&lt;</button>
         <button type="button" class="cw-btn nav-arrow nav-next" id="btn-next" title="East (→)">&gt;</button>
-        <div class="hud-hint">DRAG: ORBIT · RIGHT-DRAG: PAN · SCROLL: ZOOM · ARROWS: MOVE CHUNK</div>
+        <div class="hud-hint" id="hud-hint">DRAG: ORBIT · RIGHT-DRAG: PAN · SCROLL: ZOOM · ARROWS: MOVE CHUNK</div>
       </div>
       <div class="toolbar">
         <button type="button" class="cw-btn" id="btn-reset">RESET</button>
@@ -63,6 +68,7 @@
         <button type="button" class="cw-btn" id="btn-light">LIGHT: STUDIO</button>
         <button type="button" class="cw-btn" id="btn-shot">SHOT</button>
         <button type="button" class="cw-btn" id="btn-size">VIEW: 64</button>
+        <button type="button" class="cw-btn" id="btn-map">MAP</button>
       </div>
     </main>
 
@@ -124,6 +130,10 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="js/tgen.js"></script>
   <script src="js/terrain-material.js"></script>
+  <script src="js/terrain-shader.js"></script>
+  <script src="js/roads025.js"></script>
+  <script src="js/caves025.js"></script>
+  <script src="js/organic025.js"></script>
 <script src="js/structures.js"></script>
 <script src="js/materials-data.js"></script>
 <script src="js/structure-builder.js"></script>

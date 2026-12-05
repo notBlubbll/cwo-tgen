@@ -666,11 +666,15 @@ independent of this and stand on their own. Full evidence:
   B = `DAT_1804fe550` = 10 (constant, not `v`); beach blend = `col·t² + sand·(1−t²)` (sand at LOW height)
   with sand = `{300+b, 250+b, 100+b}`; earth stage-E rock blend = `out·(1−r) + (r·0.5)·(rock+{220,235,320})`;
   grass R lane = the `(hSea + rampA)` product against the DLL lane vectors (not the collapsed summary);
-  rock second octave freq = 0.04 (not 0.02) with the quintic `(sum > 1 ? 0 : 1−|sum|)⁵` and the `p8` tint
-  also multiplied by the shdup lane. `materialDecision` matches the decompile ternary exactly (mask true:
-  threshold 10 / blend while `p10 < 20`, `t = (p10−10)/10`; mask false: threshold 0 / blend while
-  `p10 < 0.05`). Still OPEN: the per-column layer aggregates (`FUN_18036d260`) are not ported — the
-  module's `columnLayers` returns zeros, so the viewer feeds inferred layers.
+rock second octave freq = 0.04 (not 0.02) with the quintic `(sum > 1 ? 0 : 1−|sum|)⁵` and the `p8` tint
+   also multiplied by the shdup lane. `materialDecision` matches the decompile ternary exactly (mask true:
+   threshold 10 / blend while `p10 < 20`, `t = (p10−10)/10`; mask false: threshold 0 / blend while
+   `p10 < 0.05`). **Ported 2026-12-04** — `web/js/terrain-material.js` smoke-tested: `columnLayers`
+   implements case (b) as INFERRED channels (p5 = water/beach-band sand share over the weighted ±16-voxel
+   window, p6 = 1−p5, p7/p8/p9/p10 = 0 with tags) because the real per-cell bytes are rewritten by the POI
+   placer (`FUN_18022f2d0:441-468`) and are not in `tgen.js`; full mapping + smoke in
+   `.opencode-findings/cwo-tgen-column-layers-2026-12-04.md`. The viewer renders the engine's half-intensity
+   voxel byte (`0.5·c`, writer `FUN_1800e05e0`).
 - **Building palettes** (CITED from `OmegaBuilding.cpp`, addresses re-read in 0.2.5): `wallPalette`
   `FUN_18010e420` — 12 styles (0: base 225 span 25; 1: `100+roll%100`; 2: hue-ish
   `120+0.5v, 120+0.5(50+r), 120+0.5(255−v)`; 3: `130+50, 100+30, 50+30`; 4: `40+40`; 5: `260+30, 220+30,
