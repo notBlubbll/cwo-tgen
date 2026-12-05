@@ -16,6 +16,12 @@
  *                  re\struct-decomp2\fn3\FUN_18036d650.condensed.c:149-165
  *   FUN_1804d3ab0  stores the aggregate into World+0xf8..+0x170
  *                  cwo-tgen\re\decomp\FUN_1804d3ab0.condensed.c:849-864
+ *   FUN_1804cce90  grass class-share sampler (weighted window over record
+ *                  bytes +0x12/+0x13)  re\decomp\FUN_1804cce90.condensed.c
+ *   FUN_18036d980  twin sampler, different sector-bounds base
+ *                  re\struct-decomp2\fn3\FUN_18036d980.condensed.c
+ *                  Gate rule + OPEN items: ..\..\.opencode-findings\
+ *                  cwo-grass-surface-rule-2026-12-05.md (2026-12-05 grass RE).
  *
  * Channels are the engine's PRE-PACK values (full intensity). The writer
  * FUN_1800e05e0 stores min(255, max(0, 0.5*c)) as a byte; a renderer that
@@ -470,6 +476,85 @@
     return out;
   }
 
+  // ---- grassGate — weighted-window grass class share ---------------------------
+  // Engine rule (findings cwo-grass-surface-rule-2026-12-05.md §5/§9): the two
+  // samplers FUN_1804cce90 / FUN_18036d980 walk tile records over a ±16-voxel
+  // window and compute a CONDITIONAL class share over record bytes ctx+0x12/+0x13:
+  //   S = Σ w·[rec+0x12 == 4 && rec+0x13 == P6] / Σ w·[rec+0x12 == 4]
+  // with w = (ovx·ovz/256)² — the same kernel as columnLayers above (§5 EXACT).
+  // Empty +0x12 population → S = 0 (cce90:104, uVar24 only set if 0.0 < fVar26).
+  // Grass fires on S > 0.5 (a1ce0 site-4 compares against auVar236 = 0.5 read
+  // from DAT_1804fb6e8 — the same constant as HALF here), and d3ab0 additionally
+  // demands round(h + local_194) > 100 (§3 sites 1a/1b/3; the 100 is this file's
+  // HUNDRED — findings label it DAT_1804fe708 while tgen.js labels that address
+  // sea-level 500; value 100 follows findings §3, label discrepancy noted).
+  // NOT implemented (all OPEN, named so nobody reads them as forgotten):
+  // d3ab0's histogram thresholds (auVar88-vs-local_2b8/fStack_270/T lanes from
+  // FUN_18011a750/a360 — §8.2) and a1ce0's outer skip (p5-lane >= 0.3 or the
+  // 4-lane sum vs DAT_180532500 — §4/§8.7). The engine's sand override that can
+  // re-paint a flag-3 column to type 9 (:1627-1648, runs AFTER the grass branch)
+  // is also not layered on top of the grass result here.
+  //
+  // INFERRED proxies — the real placer-written +0x12/+0x13 bytes are not in
+  // tileRec (findings §9 "bytes the port lacks" #1; §8.3 record-base ambiguity):
+  //   +0x12 class -> tileRec.cls (the renderer elevation-band class, tgen.js:313).
+  //     cls === 4 (land at 516 <= h < 720) stands in as "the grass class" per the
+  //     findings' +0x12==4 test. Depends on OPEN §8.1 / §9#1 (real byte unknown).
+  //   +0x13 byte  -> byte 3 (MSB) of tileRec.cA's f32 bits. Of the candidate
+  //     fields (cA/tag/typ) only cA has a byte-level tie to +0x13 in the findings:
+  //     §5 maps +0x10..+0x13 to the channelA f32, so +0x12/+0x13 are its bytes
+  //     2-3 (b13 = (f32bits(cA)>>>24)&0xff). typ/tag/i5 are legacy zero zone
+  //     fields (tgen.js:196-197) with no record-byte correspondence. The real
+  //     match byte P6 is register-carried, omitted by Ghidra — OPEN §8.1.
+  //     P6_PROXY = 0x3F: the MSB every cA in [0.5,1) carries (§5: "b13 = 0x3F
+  //     always" for cA ∈ [0.5,0.75]). Tagged consequence (§5 last para): with P6
+  //     fixed, class-4 tiles whose cA < 0.5 (the k=4/5 land path writes
+  //     cA ∈ [0,0.1], tgen.js:263) never match, so windows split toward ~1/~0
+  //     instead of tracking the true conditional share until P6 is decoded.
+  const GRASS_CLS_PROXY = 4;       // INFERRED: stands in for record byte +0x12 (OPEN §8.1/§9#1)
+  const P6_PROXY = 0x3f;           // INFERRED: stands in for record byte +0x13 match (OPEN §8.1)
+  const GRASS_H_OFFSET_OPEN = 0.0; // INFERRED: stands in for d3ab0 local_194 (OPEN §8.2)
+  const _GF32 = new Float32Array(1);
+  const _GU8 = new Uint8Array(_GF32.buffer);
+  function f32Byte(v, i) { _GF32[0] = v; return _GU8[i]; }
+
+  const GATE_CACHE = new Map();
+  // Returns { share, pop }: share = S (cached per wx,wz — the window depends only
+  // on the records, not on height), pop = Σw[+0x12 proxy] weight. The S > 0.5 and
+  // height-gate decisions live in surfaceColour (height is a caller input there).
+  function grassGate(wx, wz) {
+    wx = +wx; wz = +wz;
+    const key = (wx | 0) + "," + (wz | 0);
+    const hit = GATE_CACHE.get(key);
+    if (hit !== undefined) return hit;
+    const tileRec = global.TGen.tileRec;
+    if (typeof tileRec !== "function") {
+      throw new Error("TerrainMaterial.grassGate requires window.TGen.tileRec.");
+    }
+    const x0 = wx - 16, x1 = wx + 16, z0 = wz - 16, z1 = wz + 16;
+    const tx0 = Math.floor(x0 / 16), tx1 = Math.floor((x1 - 1e-9) / 16);
+    const tz0 = Math.floor(z0 / 16), tz1 = Math.floor((z1 - 1e-9) / 16);
+    let one = 0, both = 0;
+    for (let tz = tz0; tz <= tz1; tz++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const ovx = Math.min(tx * 16 + 16, x1) - Math.max(tx * 16, x0);
+        const ovz = Math.min(tz * 16 + 16, z1) - Math.max(tz * 16, z0);
+        if (ovx <= 0 || ovz <= 0) continue;
+        const u = (ovx * ovz) * INV256;
+        const w = u * u;
+        const r = tileRec(tx, tz);
+        if (r.cls === GRASS_CLS_PROXY) {                 // +0x12 proxy test (INFERRED above)
+          one += w;
+          if (f32Byte(r.cA, 3) === P6_PROXY) both += w;  // +0x13 proxy test (INFERRED above)
+        }
+      }
+    }
+    const out = { share: one > 0 ? both / one : 0, pop: one };
+    if (GATE_CACHE.size > 8192) GATE_CACHE.clear();
+    GATE_CACHE.set(key, out);
+    return out;
+  }
+
   // ---- surfaceColour ----------------------------------------------------------
   // The viewer entry. layers is a 6-array (p5..p10) or a columnLayers() result.
   // Omitted → columnLayers(wx, wz). rgb is full intensity (see file header).
@@ -479,6 +564,22 @@
     else if (Array.isArray(layers)) lanes = layers;
     else if (layers.lanes) lanes = layers.lanes;
     else throw new Error("surfaceColour: layers must be a 6-array or columnLayers() result.");
+    // Grass override gate (findings §9, a1ce0 site-4 form): class share S > 0.5
+    // over the ±window AND d3ab0's height gate round(h + local_194) > 100.
+    // Independent of columnLayers' lanes by design (separate weighted-window
+    // pass); the histogram/outer-gate OPEN items are listed at grassGate above.
+    const g = grassGate(wx, wz);
+    if (g.share > HALF && Math.round((+height || 0) + GRASS_H_OFFSET_OPEN) > HUNDRED) {
+      const rgb = [0, 0, 0];
+      // grassColour(out, x, z, p6, p8) — §7 EXACT arg mapping: param_4 = the
+      // World+0x110 lane (p6 = lanes[1]), param_5 = the World+0x140 lane
+      // (p8 = lanes[3], hard-wired 0 in this port so grassColour's rock blend
+      // stays dormant — §7/§9#4). Surface flag 3 = the generators' grass branch
+      // material (§1; BLOCK_NAMES labels 3 "Wet" — the mat-3-vs-mat-5 corpus
+      // tension is findings §6/§8.5, OPEN).
+      grassColour(rgb, wx, wz, lanes[1], lanes[3]);
+      return { rgb: rgb, type: 3, typeName: blockTypeName(3) };
+    }
     const d = materialDecision(height, lanes[0], lanes[1], lanes[2], lanes[5],
       wx, wz, lanes[3], lanes[4]);
     return { rgb: d.rgb, type: d.type, typeName: blockTypeName(d.type) };
@@ -492,5 +593,6 @@
     surfaceColour: surfaceColour,
     blockTypeName: blockTypeName,
     columnLayers: columnLayers,
+    grassGate: grassGate,
   };
 })(window);
