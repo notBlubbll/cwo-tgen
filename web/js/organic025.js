@@ -130,11 +130,12 @@
     }
     if (y < -4 || blocked) return 0;
 
-    // Ragged top: (mixed hash) % 5 + 6. asm 180110d42-d5d, jle.
-    // `%` is C-truncated: asm 180110d42-d54 uses the signed magic 0xcccccccd
-    // (imul rax,rcx; shr rax,0x22) then q - 5*(q*0xcccccccd>>34).
+    // Ragged top: (mixed hash) % 5 + 6. asm 180110d42-d5d, jle; the magic pair at
+    // 180110d42-d54 runs imul/shr on a ZERO-EXTENDED rcx → UNSIGNED %5, so fold the
+    // mix to >>> 0 first (signed cMod was cap−1 mod 5 on negative hashes; see
+    // .opencode-findings/cwo-tgen-structures-wasm-final-2026-12-05.md:73-79).
     const h = columnHash(cell, x, z);
-    const cap = cMod(u32(h >>> 16) ^ h, 5) + 6;
+    const cap = (((u32(h >>> 16) ^ h) >>> 0) % 5) + 6;
     return y <= cap ? 1 : 0;
   }
 
@@ -212,8 +213,10 @@
         const half = idiv(axis, 2);   // asm 180110e91-97: SHR 0x1f; ADD; SAR 1
         u = u32(imul(imul(half, 0x9e3779b9) ^ salt, 0x165667b1) + 0x391b52f4);
         u = mixStep(u);
-        // asm 180110ec6-ed3: signed magic 0x55555556 → truncated % 5.
-        return tintScale(cMod(u32(u >>> 16) ^ u, 5) * F_004);
+        // asm 180110ec6-ed3 %5: same unsigned-fold fix as the tree cap above — the
+        // ly=0 grass tint had 100 colour diffs vs the lift
+        // (.opencode-findings/cwo-tgen-structures-wasm-final-2026-12-05.md:80-81).
+        return tintScale((((u32(u >>> 16) ^ u) >>> 0) % 5) * F_004);
       }
       if (klass === 0x1f) {
         // FUN_180110d90.condensed.c:53-64. RGB before the caller's ×0.5.
@@ -314,8 +317,11 @@
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const base = columnBase(kind, cellX, cellZ, x, y, groundHeight);
-        // local y = i−4, while local y < cell[9]. FUN_1800e5ea0.condensed.c:480,572.
-        for (let i = 0; i - 4 < cell.extent; i++) {
+        // local y = i−4. FUN_1800e5ea0.condensed.c:480,572 bound it by cell[9], but the
+        // real loop is a do-while whose body runs once PAST the failing condition → one
+        // extra ly=extent iteration (rock gains (7,3,21),(8,3,21); rock 328→330; see
+        // .opencode-findings/cwo-tgen-structures-wasm-final-2026-12-05.md:84-86).
+        for (let i = 0; i - 4 <= cell.extent; i++) {
           const ly = i - 4;
           const shape = shapeOf(cell, klass, x, y, ly);
           if (shape === 0) {
