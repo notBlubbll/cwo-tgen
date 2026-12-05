@@ -209,19 +209,29 @@ formatter (RVAs `0x22F120`/`0x2E69E0`) through `ctypes` — see `docs/STRUCTURES
 full data provenance. This project no longer carries any 2019 `Infinite-Cubes` ("Tier A")
 placement math — see `docs/STRUCTURES.md` "Why no Tier-A content".
 
-## Stage 15 — the meshes
-> **CORRECTED 2026-12-03.** The three "0.2.5 RVAs" in this stage were computed with the same
-> interior-point error as Stages 12/13 and must not be trusted: `0x1804b3fe0` is **not** a
-> "chunk-mesh pass" — it is a **36 KB minimap/overview sampler** (calls the name formatter
-> `FUN_1802e69e0`, `cosf/sinf/expf`, coverage `FUN_1804ce920` ×2 and the earth/grass/rock colour
-> functions; Ghidra size 36,214 B). `0x18035e2a0` and `0x1800ad9d0` have not been re-checked in
-> 0.2.5. Treat this stage as **0.2.1 observations pending re-anchoring**, not 0.2.5 fact.
+## Stage 15 — the meshes (0.2.5-RE-ANCHORED 2026-12-05, `.opencode-findings/cwo-world-mesher-plasma-2026-12-05.md`)
 
-0.2.1 `FUN_1800ad9d0` (88.8 KB — also reported in 0.2.5 as **the structure dispatch, 134 cases**,
-`docs/STRUCTURES.md` §5) = the zone mesh builder; 0.2.1 `FUN_18030d4b0` → claimed 0.2.5 RVA
-**`0x35E2A0`** (`+0x50df0`) = the zone-mesh allocator; ~~0.2.1 `FUN_18049dde0` → 0.2.5 RVA
-**`0x4B3FE0`** (`+0x16200`) = a chunk-mesh pass~~ (wrong — see correction). **IDENTIFIED**, not
-decoded line-by-line.
+> Supersedes the 2026-12-03 correction. "plasma" is the engine's **C++ namespace** (renderer class
+> `plasma::graphics`, RTTI `.?AVgraphics@plasma@@` @ VA `0x180595B40`) — not a technique name.
+
+- **Draw**: `FUN_18028cac0` — `vkCmdDrawIndexedIndirectCount`; one draw = one **32³ chunk** mesh slot
+  (`indexChunkSize 0x12000`).
+- **Mesher** (per-voxel face emission, `.opencode-findings/cwo-terrain-render-pipeline-2026-12-04.md`):
+  quads are always 1×1 (**no greedy merge**); a face is emitted only when the cull test passes — current
+  material in mask `0x100403` (bits 0,1,10,20) and the neighbour not the same material and not another
+  opaque (air-like high bytes `0x00/0x01/0x0a/0x14` count as sky).
+- **Vertex**: `uvec4 inPos` = uint8 x,y,z + **face id 0..5** (no stored normals — derive ±X/±Y/±Z from the
+  face byte); colour = RGBA **half-intensity** (byte 127 = full; the shader doubles it) with **AO baked** by
+  `FUN_180362240` (kernels half-width 3, lift `1.5 − 0.5·skyFraction`, scale to 0..127, luma mix
+  0.299/0.587/0.114).
+- **Pipelines**: material high byte `0xc`→1, `0x0a`(water)→4, `4`→1, else 0 (solid = `solid.vert/frag`).
+- **Cull / LOD**: residency-meshed chunks only; per frame the compute gate is material-pass match ∧
+  indexCount>0 ∧ **frustum sphere test** (bounds.w×scale vs 6 planes); detail passes additionally drop
+  instances with `length(center.xy) − radius ≥ detail_view_distance`; shadow cascades add
+  `radius ≥ 0.05·2^k`. **No coarse-voxel LOD exists anywhere** — overflow splits slots, and distance is
+  handled by fog + the materialisation window.
+- **Port**: `web/js/voxelmesher025.js` (per-voxel mesher, cull mask + AO + `visible()` gate), wired into
+  `web/js/app.js`'s `buildChunkMesh` (2026-12-05) in place of the old heightfield approximation.
 
 ---
 

@@ -306,3 +306,46 @@ quarter, regenerated whenever the zoom level (LOD) changes:
    SizeOfImage `0x751000` for the compatible AVX2 build; the current release
    file hashes `574fe21b…` (extractor-canonical `AVX`); stale directory
    names recorded as-is.
+
+---
+
+## 10. The map RENDER pass — journal + the 2019 bake (RE 2026-12-05,
+`.opencode-findings/cwo-minimap-render-2026-12-05.md`, `cwo-2019-minimap-compare-2026-12-05.md`)
+
+**Mechanism: a live 3D render, not a 2D composite.** The map tiles are baked on the CPU (worker
+threads) into height/RGB voxel data, meshed on the CPU into the shared Vulkan mesh pool, and drawn
+as **instanced tile geometry** through the dedicated **`journal.vert`/`journal.frag`** pipeline
+(the engine's "book/journal" pipeline) — **not** through `solid.*`:
+
+- `journal.vert` = `solid_main()` verbatim **plus** a book-space tail
+  (`layout(std140) uniform JournalTransform { mat4 inverse_book; }`; `vec2 p = (inverse_book * outWorldPos).xy`).
+- Camera: the **standard scene camera** (`gl_Position = (_55.proj * _55.view) * worldPos`) — a tilted
+  perspective; the exact map-mode camera writer is OPEN.
+- `journal.frag`: the full solid shading model (sun NdotL·color + Blinn spec 0.5/10, 5-cascade CSM,
+  ambient add, the exponential fog curve, the luma remap and `sceneContrast`) **plus**:
+  - **Rectangle clip** (`journal.frag:428-431`): `if (any(lessThan(inJournalBounds, vec4(0.0)))) { discard; }`.
+  - **Dithered distance fade** (`journal.frag:62-75` `resolveDistanceFade()`): a negative per-instance
+    `alpha` drives a Bayer-pattern `discard` — zoom-dependent detail popping is **dithered, not blended**.
+- **Labels**: POI pins and all text labels are **procedurally-named string-sprite billboards** published
+  through the engine's sprite/instance registrar; region/place names are **generated client-side from
+  per-biome syllable tables** (hence no place-name table exists in the world data).
+- The white frame + dark vignette are **NOT** part of the journal shaders (OPEN owner) — presentation-only.
+- Hillshade = real sun/ambient shading of the meshed relief plus baked vertex colours.
+
+**The 2019 bake** (the pipeline this evolved from; source on disk:
+`CWO-BUILD\Infinite-Cubes\release\src\cube\WorldMap.cpp`) — per column it re-evaluates the live
+analytic chain (`biomeSample → fillAreaInfo → biomeElevation → streetAmount → valleyWater /
+lavaChannels / poisonChannels → mountainCliffs → sandAmount → World::height`, :754-772) and stores
+**RGB-only `Vector<3,uchar>` voxels — no per-tile alpha anywhere** (`Sprite.h:122-124`), water whenever
+`top<=0 || river>0.5` with an opaque `(0, 180 − shallow·100, 255)` tint (:951-968), relief as voxel
+layers `top/scale` (:866-879), a `heightTint` post-pass on surface voxels where `top>0` (:169-188,
+:1705) — and the terrain is **never discovery-gated**.
+
+**Full-extractability: YES.** Every input the map needs (height field, surface colour, roads, labels,
+alpha=RGB-only) is available or ported. The one gap: the 2019 `surfaceBlock` colour-decider family is
+not ported — the viewer substitutes its own 0.2.5 material pipeline (`TerrainMaterial`), which is
+newer and preferable anyway.
+
+**Viewer port**: `web/js/maprender025.js` (bake + journal-faithful draw) wired through the MAP view in
+`web/js/app.js`; the bake follows the 2019 sampling (RGB-only, no alpha, no discovery gate) and the
+draw follows the journal spec (rect clip, dither fade, string-sprite labels).
