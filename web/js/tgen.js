@@ -354,22 +354,48 @@
     return true;
   }
 
+  // Water-edge factor — FUN_1804d1d10 (map twin) == FUN_18011a000 (engine twin).
+  // FIXED 2026-12-05 per .opencode-findings/cwo-terrain-gen-decompile-2026-12-04.md:
+  // parity is now a DIAGONAL CHECKERBOARD (D6 :244) and the distance now runs to the
+  // NEARER tile corner (D7 :245); the q>=64 -> 0 guard and smoothstep r=1-sqrt(q)/8,
+  // r*r*(3-2r) were already a MATCH (D7 :245) and are unchanged. Extent: the raw cell
+  // math in FUN_18011a1c0.condensed.c:31-36 and FUN_18011a000.condensed.c:30-35 yields
+  // cols {x-1,x} x rows {z-1,z} at the rounded-tile anchor -- ~min+tile is tile-min-1,
+  // NOT tile-min+1, so findings D5 :243's "block is x..x+1" claim is a sign misparse;
+  // the port's original extent [ri-1,ri]x[rj-1,rj] already matched the binary (only
+  // the parity form and the distance were wrong). Diagonal pairing per a1c0 :38-41
+  // (the one cleanly-printing twin; the d1d10/a000 condensed texts carry degenerate
+  // self-referential / inverted parity loads -- Ghidra artifacts, treated as corrupt):
+  // main diagonal {(x-1,z-1),(x,z)} all-water XOR anti-diagonal {(x,z-1),(x-1,z)}
+  // all-water. The binary's strict grid-bounds early-out (decomp :25-29) has no
+  // counterpart -- the port's record cache is unbounded (findings D9 :247).
   function waterFactor(px, pz) {
     const fx = px / 16, fz = pz / 16, ri = Math.round(fx), rj = Math.round(fz);
-    const c = (ti, tj) => (tileRec(ti, tj).cls & 0xfe) === 2 ? 1 : 0;
-    const a = c(ri - 1, rj - 1), b = c(ri, rj - 1), d2 = c(ri - 1, rj), e = c(ri, rj);
-    if (!((a === b && d2 === e && a !== d2) || (a === d2 && b === e && a !== b))) return 0;
-    const dx = Math.abs(px - ri * 16), dz = Math.abs(pz - rj * 16), q = dx * dx + dz * dz;
+    const w = (ti, tj) => (tileRec(ti, tj).cls & 0xfe) === 2 ? 1 : 0;
+    const m1 = w(ri - 1, rj - 1), m2 = w(ri, rj), a1 = w(ri, rj - 1), a2 = w(ri - 1, rj);
+    // m1===m2 && a1===a2 && m1!==a1 <=> one full diagonal pair water, the other not --
+    // exactly the binary's two branches; the old row/column-stripe form accepted
+    // neighbourhoods the binary rejects and rejected true diagonal pinches.
+    if (!(m1 === m2 && a1 === a2 && m1 !== a1)) return 0;
+    const ux = px - Math.floor(px / 16) * 16, uz = pz - Math.floor(pz / 16) * 16;
+    const dx = Math.min(ux, 16 - ux), dz = Math.min(uz, 16 - uz), q = dx * dx + dz * dz;
     if (q >= 64) return 0;
     const r = 1 - Math.sqrt(q) / 8;
     return r * r * (3 - 2 * r);
   }
+  // Zone-edge coverage — FUN_18011a1c0, the zone-tag (@+0x12) twin of waterFactor over
+  // the SAME block/parity/nearer-corner geometry (findings D8 :246;
+  // re/decomp/FUN_18011a1c0.condensed.c:31-56 -- the cleanly-printing twin).
+  // INFERRED: the binary demands the opposite diagonal carry tag == '\0' literally
+  // (decomp :38-41); the port's tags are derived 1..4 and never 0, so "not the wanted
+  // zone" stands in for the zero-tag test.
   function zoneEdgeCov(px, pz, zt) {
     const fx = px / 16, fz = pz / 16, ri = Math.round(fx), rj = Math.round(fz);
-    const g = (ti, tj) => tileRec(ti, tj).tag === zt ? 1 : 0;
-    const a = g(ri - 1, rj - 1), b = g(ri, rj - 1), d2 = g(ri - 1, rj), e = g(ri, rj);
-    if (!((a === b && d2 === e && a !== d2) || (a === d2 && b === e && a !== b))) return 0;
-    const dx = Math.abs(px - ri * 16), dz = Math.abs(pz - rj * 16), q = dx * dx + dz * dz;
+    const g = (ti, tj) => tileRec(ti, tj).tag === zt;
+    const m1 = g(ri - 1, rj - 1), m2 = g(ri, rj), a1 = g(ri, rj - 1), a2 = g(ri - 1, rj);
+    if (!(m1 === m2 && a1 === a2 && m1 !== a1)) return 0;
+    const ux = px - Math.floor(px / 16) * 16, uz = pz - Math.floor(pz / 16) * 16;
+    const dx = Math.min(ux, 16 - ux), dz = Math.min(uz, 16 - uz), q = dx * dx + dz * dz;
     if (q >= 64) return 0;
     const r = 1 - Math.sqrt(q) / 8;
     return r * r * (3 - 2 * r);
@@ -387,15 +413,21 @@
   // water rescale t = min(1, wf*0.16 + s), non-water *= (1-t)/(1-s);
   // zone pick (first zone with share > 0.5): ramp = min(1,(share-0.5)*10),
   // h = baseH + (ramp*0.75 + 0.25)*(zoneH/zoneW).
-  // waterFactor FUN_1804d1d10: recursive diagonal-parity test on water-kind cells,
-  // r = 1 - sqrt(dx^2+dz^2)/8, wf = r*r*(3-2*r).
-  // b110/waterFactor below implement this same machinery; a line-by-line diff against the
-  // decompile has NOT been done -- treat as "algorithm confirmed, line-level check pending".
+  // waterFactor FUN_1804d1d10: diagonal-parity test on water-kind cells over the
+  // {(x-1,z-1),(x,z-1),(x-1,z),(x,z)} block at the rounded-tile anchor, with
+  // r = 1 - sqrt(dNearer^2)/8 measured to the NEARER tile corner and wf = r*r*(3-2*r)
+  // (line-level checked 2026-12-05 -- see waterFactor's fix comment; it WAS stripes
+  // at the anchor-corner distance before).
   const _cw = new Float64Array(8), _tw = new Float64Array(16), _tr = new Array(16);
   const _W = [0, 0, 0, 0, 0], _H = [0, 0, 0, 0, 0], _S = [0, 0, 0, 0, 0], _L = [0, 0, 0, 0, 0];
   function b110(x, z) {
+    // Sample warp = FUN_180112830 twin pair (findings D11 :249; byte-check against
+    // re/decomp/FUN_180112830.condensed.c:22-24,80,138-139): n1 = noise(x*0.07,
+    // z*0.05+12333), n2 = noise(Z*0.07, x*0.05+3984) -- the SECOND call swaps axes
+    // (decomp passes param_3*DAT..b78, param_2*DAT..b68+DAT..b88). The old line fed
+    // n2 unswapped, warping every b110 sample to the wrong position.
     const px = x + noise70(x * 0.07, z * 0.05 + 12333) * 5;
-    const pz = z + noise70(x * 0.05 + 3984, z * 0.07) * 5;
+    const pz = z + noise70(z * 0.07, x * 0.05 + 3984) * 5;
     const tx0 = Math.floor((px - 16) / 16), tx1 = Math.floor((px + 16) / 16);
     const tz0 = Math.floor((pz - 16) / 16), tz1 = Math.floor((pz + 16) / 16);
     _cw[0] = _cw[1] = _cw[2] = _cw[3] = _cw[4] = _cw[5] = _cw[6] = _cw[7] = 0;
