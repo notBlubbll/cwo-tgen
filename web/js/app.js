@@ -23,8 +23,7 @@
   let chunkX = 0, chunkZ = 0;
   let wireframeMode = false, autoRotate = false, showGrid = true, showStructures = true;
   let mapMode = false;      // MAP view active: the 3D scene is frozen, not disposed
-  // Last drawn map rectangle (canvas CSS px + world origin) — the click → chunk math.
-  let mapGeom = null;
+  let mapRT = null;         // MapRender025 build of the current zone (live 3D journal render)
   let lightingMode = "studio";
   // View extent in WORLD units. 64 = one 16x16-voxel structure cell; the game's real
   // ZONE is 64 cells x 16 voxels = 1024 units (STRUCTURES_ENGINE.md ss1), so 1024
@@ -46,25 +45,7 @@ const BIOME_COLORS = [
   ];
 
   // ── Game map view (MAP button) ───────────────────────────────────────────────
-const MAP_SPAN = 1024;   // one game ZONE (WorldLayout.h BlocksPerZone*16)
-const MAP_STEP = 8;      // the step at VIEW:1024, where the mesh pass (4u pitch,
-                           // see meshStep) has already filled every point of the map
-                           // grid, so this pass is cache hits. Smaller views cover a
-                           // 16x wider window than the mesh warmed — there the map drops
-                           // to MAP_COARSE_STEP so the cold sample count stays bounded
-                           // (~4.2k evals, ~115ms) instead of ~15.6k (~360ms).
-  const MAP_COARSE_STEP = 16;
-  function mapStep() { return VIEW_SIZE >= MAP_SPAN ? MAP_STEP : MAP_COARSE_STEP; }
-  // The map's region tint, in World2019.BIOME_NAME order (WorldIds.h
-  // BiomeIdentifier): Plains, Ocean, Hills, Woodlands, Jungle, DarkWoods,
-  // SnowForest, Mountains, Wetlands, Desert, Savannah, Snowlands, Deadlands,
-  // Firelands.
-  const MAP_BIOME_RGB = [
-    [86, 138, 66], [56, 104, 158], [104, 132, 74], [46, 104, 52], [34, 92, 46],
-    [30, 72, 56], [146, 168, 178], [122, 124, 128], [72, 120, 92], [214, 190, 128],
-    [168, 172, 92], [214, 220, 226], [116, 112, 96], [140, 84, 62],
-  ];
-  const MAP_BIOME_UNKNOWN = [104, 118, 92];
+  const MAP_SPAN = 1024;   // one game ZONE (WorldLayout.h BlocksPerZone*16)
 
   function initScene() {
     const canvas = document.getElementById("viewer-canvas");
@@ -118,8 +99,9 @@ function onResize() {
       orbit.target.y + orbit.radius * Math.cos(orbit.phi),
       orbit.target.z + orbit.radius * sinPhi * Math.cos(orbit.theta)
     );
-camera.lookAt(orbit.target);
-    if (mapMode) return; // MAP owns the panel: the scene is frozen, never disposed
+    camera.lookAt(orbit.target);
+    if (mapMode) { if (mapRT) renderer.render(mapRT.scene, mapRT.camera); return; } // MAP owns the panel
+    if (terrainGates.length) updateTerrainGates(); // per-frame draw.comp-style gate chain (plasma:351-367)
     renderer.render(scene, camera);
   }
 
@@ -193,96 +175,211 @@ camera.lookAt(orbit.target);
     });
     scene.remove(modelRoot);
     modelRoot = null;
+    terrainGates = []; // gates reference disposed meshes; tick() must not touch them
   }
 
-  // ── Chunk meshing: TRUE 1x-voxel heightfield over one game ZONE (BlocksPerZone = 64,
-  // WorldLayout.h — the actual zone unit Zone::generate operates on). Integer voxel
-  // heights (the game's columns are floor(level)); smooth vertex normals; flat water
-  // surface at sea level; feature tiles as objects. ─────────────────────────────────
+  // ── Chunk meshing: REAL per-voxel 0.2.5 voxel engine — js/voxelmesher025.js
+  // (VoxelMesher025.buildChunk) — replacing the old heightfield quad generator.
+  // One 32^3 chunk mesh per (chunkX, chunkZ[, vertical segment]): per-voxel face
+  // emission, cull masks 0x100403/0x1412/0x100001, AO kernel 1 baked at HALF
+  // intensity (byte 127 = full; solid.vert doubles: outColor = inColor*2,
+  // terrain:191), NO greedy merge (quad always 1x1, plasma:243), NO coarse LOD
+  // (plasma:372-374). Authority: .opencode-findings/cwo-world-mesher-plasma-
+  // 2026-12-05.md ("plasma:NNN" cites) + cwo-terrain-render-pipeline-2026-12-04
+  // .md (vertex/colour format, terrain:NNN cites).
+  //
+  // Vertical extent: the standalone mesher carries ONE 32-voxel slab per chunk
+  // column and no chunkY anchor (plasma:423 OPEN — vertical emit-window
+  // anchoring INFERRED), so columns taller than 32 units STACK as extra
+  // 32-voxel segments — the game's own per-column 32^3 segment volumes
+  // (plasma §3.1) — each placed by integer Y shift (instance transform +
+  // shiftX/Y/Z, plasma §6 item 6). Seam caps between stacked segments are
+  // interior to solid rock (never visible from outside); their AO reads the
+  // neighbouring segment as air/water (no anchor) — possible thin bright rim
+  // every 32 units on steep cliffs. Measured zone relief is <=32 (probe
+  // 2026-12-05), so K=1 is the typical case.
   const BPZ = 64; // BlocksPerZone (WorldLayout.h, verbatim)
+  const SEG = 32;           // vertical segment = mesher chunk height (plasma:61)
+  const TERRAIN_MAT = 0x15; // first fully-opaque material class: every solid is
+                            // cull-table equivalent (plasma:229-232). NOT 20 —
+                            // material 20 is an early-skip air-like center
+                            // (mask 0x100003, plasma:163-175) and emits nothing.
+  // detail_view_distance stand-in (Constants.detail_view_distance, plasma:349):
+  // fog saturates by fog_distance — immediates 1024/2048, ported solid.frag
+  // uses 1400 (terrain-shader.js:61; pipeline finding, Constants UBO row 464).
+  // The engine applies the XY drop ONLY on detail passes (plasma:362-363);
+  // distant solid terrain is held by the residency/materialisation window
+  // instead (plasma:343 "window_chunks=/materialized_chunks=", plasma:374).
+  // That window must cover every resident chunk from any reachable camera
+  // (max orbit radius 220 scene-u ~= 2750 world-u + zone half-diag 724 u), so
+  // 4096 world units (327.7 scene-u) drops NOTHING resident — same invariant,
+  // no holes. Rule shape itself: VoxelMesher025.visible (plasma:362-368).
+  const DETAIL_VIEW_DISTANCE_W = 4096;
+  // Per-frame visibility gates (draw.comp gate chain, plasma:351-367): filled
+  // at the end of loadChunk, toggled in tick(). Material-pass match = this
+  // single solid family; indexCount>0 enforced at build time (empty chunks are
+  // skipped outright, plasma:356); frustum sphere test + detail-distance drop
+  // happen here every frame.
+  let terrainGates = [];
+  const _frustum = new THREE.Frustum();
+  const _projView = new THREE.Matrix4();
+  const _planeBuf = new Float32Array(24); // six world-space planes [nx,ny,nz,d]
+  const _gateOpts = { planes: _planeBuf };
+  const _camPos = [0, 0, 0];
+
+  function updateTerrainGates() {
+    camera.updateMatrixWorld();
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    _projView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    _frustum.setFromProjectionMatrix(_projView);
+    const ps = _frustum.planes;
+    for (let i = 0; i < 6; i++) {
+      const p = ps[i];
+      _planeBuf[i * 4] = p.normal.x; _planeBuf[i * 4 + 1] = p.normal.y;
+      _planeBuf[i * 4 + 2] = p.normal.z; _planeBuf[i * 4 + 3] = p.constant;
+    }
+    _camPos[0] = camera.position.x; _camPos[1] = camera.position.y; _camPos[2] = camera.position.z;
+    const dvd = DETAIL_VIEW_DISTANCE_W * VOXEL_SCALE; // world units -> scene units
+    for (let i = 0; i < terrainGates.length; i++) {
+      const g = terrainGates[i];
+      g.mesh.visible = VoxelMesher025.visible(g.center, g.radius, _camPos, dvd, _gateOpts);
+    }
+  }
+
 function buildChunkMesh(cx, cz) {
-    const T = window.TGen;
-    const SZ = VIEW_SIZE, STEP = meshStep();
+    const t0 = performance.now();
+    const T = window.TGen, TM = window.TerrainMaterial;
+    const SZ = VIEW_SIZE, s = VOXEL_SCALE;
     const ox = cx * SZ, oz = cz * SZ;
-    const N = SZ / STEP + 1; // samples at the mesh pitch (inclusive edges)
-    const H = new Int32Array(N * N), C = new Float32Array(N * N * 3);
+    const N = SZ; // FULL-RES column grid, pitch 1 — true per-voxel geometry, no
+                  // sampling LOD (the mesher walks real columns; meshStep() now
+                  // only serves the structure-placeholder LOD in loadChunk).
+    const H = new Int32Array(N * N);
+    const RGB = new Uint8ClampedArray(N * N * 3);
     let minH = Infinity, maxH = -Infinity, landN = 0;
     // Real layers — columnLayers = FUN_18036d260 weighted window (p5 sand share, p6 = 1-p5, p7/p8 OPEN 0, p9 EXACT 0, p10 INFERRED 0).
-    const TM = window.TerrainMaterial;
-for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-      const wx = ox + i * STEP, wz = oz + j * STEP;
+    // Roads: NO LONGER a continuous streetAmount colour blend (world2019's field is
+    // an approximation the 2026-12-04 roads RE disproved — F-divergence D1,
+    // .opencode-findings/cwo-roads-seeding-decompile-2026-12-04.md:341). The road
+    // source is now the discrete stamped-cell net in roadnet025.js, rendered as
+    // surface voxels on the `roads` mesh below (FUN_1800ed5e0 strip rules).
+    // Caves (caves025.js = the FUN_1804d3ab0 column carver): a carved column
+    // shows the cave floor colour instead of the surface.
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const wx = ox + i, wz = oz + j;
       const hq = Math.round(T.heightRaw(wx, wz)); // integer voxel height (floor(level))
       const q = j * N + i;
       H[q] = hq;
       const layers = TM.columnLayers(wx, wz, hq).lanes;
       const d = TM.surfaceColour(wx, wz, hq, layers);
       const rgb = d.rgb;
-      // Roads: NO LONGER a continuous streetAmount colour blend (world2019's field is
-      // an approximation the 2026-12-04 roads RE disproved — F-divergence D1,
-      // .opencode-findings/cwo-roads-seeding-decompile-2026-12-04.md:341). The road
-      // source is now the discrete stamped-cell net in roadnet025.js, rendered as
-      // surface voxels on the `roads` mesh below (FUN_1800ed5e0 strip rules).
-      // Caves (caves025.js = the FUN_1804d3ab0 column carver): a carved column
-      // shows the cave floor colour instead of the surface.
+      // Provider colour = FULL-intensity albedo (mesher doc contract: "[r,g,b]
+      // 0..255 albedo"). The engine's raw stored voxel byte is half-intensity,
+      // but feeding THAT made the sky-modulated output ~half brightness and the
+      // ported solid.frag contrast curve crushed it to near-black; full albedo
+      // reproduces the viewer's previous brightness while the mesher's AO still
+      // darkens occluded faces (the baked-AO feature). The cave carver's bytes
+      // are half-intensity placeholders (caves025.js:155-169) -> x2 onto the
+      // same full scale.
+      let sr = rgb[0], sg = rgb[1], sb = rgb[2];
       if (window.Caves025) {
         const cave = window.Caves025.carve(wx, wz, hq);
         if (cave.voxels.length) {
           const fc = cave.voxels[0].c;
-          rgb[0] = fc[0]; rgb[1] = fc[1]; rgb[2] = fc[2];
+          sr = fc[0] * 2; sg = fc[1] * 2; sb = fc[2] * 2;
         }
       }
       minH = Math.min(minH, hq); maxH = Math.max(maxH, hq);
       if (hq > T.SEA) landN++;
-      // Stored voxel colour is the half-intensity byte (FUN_1800e05e0), so the viewer renders that byte.
-      C[q * 3] = 0.5 * rgb[0] / 255; C[q * 3 + 1] = 0.5 * rgb[1] / 255; C[q * 3 + 2] = 0.5 * rgb[2] / 255;
+      RGB[q * 3] = sr; RGB[q * 3 + 1] = sg; RGB[q * 3 + 2] = sb;
     }
+    const msGrid = performance.now() - t0;
 
     // Re-base Y to the zone's own lowest voxel so the mesh sits near scene y=0 —
     // purely a viewer convenience, does not affect any generation math above.
     const baseY = minH;
+    // Exact per-voxel column sampler for the provider; beyond the extent it
+    // nearest-extends the edge column, which stitches seamlessly with the
+    // neighbour buildChunkMesh calls (their edge column IS this value).
+    const hAt = (wx, wz) => {
+      let i = wx - ox, j = wz - oz;
+      if (i < 0) i = 0; else if (i >= N) i = N - 1;
+      if (j < 0) j = 0; else if (j >= N) j = N - 1;
+      return H[j * N + i];
+    };
 
-    const positions = [], norms = [], colors = [], indices = [];
-    let vc = 0;
-    const s = VOXEL_SCALE;
-    for (let j = 0; j < N - 1; j++) for (let i = 0; i < N - 1; i++) {
-      const q = j * N + i;
-      const h = H[q], r = C[q * 3], g = C[q * 3 + 1], b = C[q * 3 + 2];
-      const x0 = i * STEP * s, z0 = j * STEP * s, x1 = (i + 1) * STEP * s, z1 = (j + 1) * STEP * s;
-      const y = (h - baseY) * s;
-      // AO: the game bakes neighbour-air occlusion into the vertex colour
-      // (FUN_180362240, kernel half-width 3). Cheap stand-in: darken the top
-      // where an adjacent column is taller, so block edges read like the game.
-      const stepH = (di, dj) => {
-        const ii = i + di, jj = j + dj;
-        if (ii < 0 || jj < 0 || ii >= N || jj >= N) return 0;
-        return Math.max(0, H[jj * N + ii] - h);
-      };
-      const ao = 1 - Math.min(0.45, (stepH(1, 0) + stepH(-1, 0) + stepH(0, 1) + stepH(0, -1)) * 0.04);
-      const rr = r * ao, gg = g * ao, bb = b * ao;
-      // flat TOP of the voxel column (unshared verts, normal up)
-      positions.push(x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0);
-      for (let k = 0; k < 4; k++) { norms.push(0, 1, 0); colors.push(rr, gg, bb); }
-      indices.push(vc, vc + 1, vc + 2, vc, vc + 2, vc + 3); vc += 4;
-      // SIDE WALLS where the neighbour column is lower (the visible cube step)
-      const wall = (ax0, az0, ax1, az1, lo, hi, rr, gg, bb) => {
-        positions.push(ax0, lo, az0, ax1, lo, az1, ax1, hi, az1, ax0, hi, az0);
-        const dk = 0.62;
-        for (let k = 0; k < 4; k++) { norms.push(0, 0.4, 0); colors.push(rr * dk, gg * dk, bb * dk); }
-        indices.push(vc, vc + 1, vc + 2, vc, vc + 2, vc + 3); vc += 4;
-      };
-      const hr = H[q + 1], hd = H[q + N];
-      if (hr < h) wall(x1, z0, x1, z1, (hr - baseY) * s, y, r, g, b);
-      if (hd < h) wall(x0, z1, x1, z1, (hd - baseY) * s, y, r, g, b);
+    // ---- per-voxel chunk meshes: VoxelMesher025.buildChunk ----------------------
+    const VM = window.VoxelMesher025;
+    const SX = SZ / VM.CHUNK;                 // chunks per axis (SZ is a multiple of 32)
+    const K = Math.max(1, Math.ceil((maxH - baseY) / SEG)); // vertical segments
+    // Per-chunk tallest column: a segment k can only touch chunks whose
+    // (maxH_chunk - baseY) > 32k — inactive chunk-segments are skipped outright
+    // (faithful work reduction; the engine's analogue is the segment-table
+    // adjacency gate, plasma:146 — unreachable volumes are never meshed).
+    const chunkMaxH = new Int32Array(SX * SX);
+    for (let cj = 0; cj < SX; cj++) for (let ci = 0; ci < SX; ci++) {
+      let m = -Infinity;
+      for (let j = cj * SEG; j < cj * SEG + SEG; j++)
+        for (let i = ci * SEG; i < ci * SEG + SEG; i++)
+          if (H[j * N + i] > m) m = H[j * N + i];
+      chunkMaxH[cj * SX + ci] = m;
     }
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geom.setAttribute("normal", new THREE.Float32BufferAttribute(norms, 3));
-    geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-    geom.setIndex(indices);
-    // Real 0.2.5 terrain shading (solid.vert/frag.spv, terrain-shader.js).
+    // Real 0.2.5 terrain shading (solid.vert/frag.spv, terrain-shader.js):
+    // consumes vertexColors + normals; the mesher emits half-intensity colours
+    // the shader doubles (terrain:191). ONE material shared by all chunks.
     const mat = window.TerrainShader.terrainMaterial();
     mat.wireframe = wireframeMode;
-    const mesh = new THREE.Mesh(geom, mat);
+    const mesh = new THREE.Group();
+    mesh.name = "terrain-voxel-chunks";
+    const chunks = [];                        // gate metas {mesh, lx, ly, lz}
+    let triCount = 0, vertCount = 0, quadTotal = 0, chunkBuilt = 0;
+    const _col = [0, 0, 0];                   // colour scratch (mesher copies at once)
+    const tMesh0 = performance.now();
+    for (let k = 0; k < K; k++) {
+      const yBase = k * SEG;                  // segment bottom, relative to baseY
+      const provider = {
+        // slab-local height: chunk-local y=0 IS the slab bottom (world-relative
+        // baseY + yBase), so subtract BOTH the zone rebase and the segment bottom.
+        // (Mesher clamps to 0..32; negative = absent/air — voxelmesher025.js:116-118,141-143)
+        height: (wx, wz) => hAt(wx, wz) - baseY - yBase,
+        material: () => TERRAIN_MAT,
+        colour: (wx, wz) => {
+          let i = wx - ox, j = wz - oz;
+          if (i < 0) i = 0; else if (i >= N) i = N - 1;
+          if (j < 0) j = 0; else if (j >= N) j = N - 1;
+          const q = (j * N + i) * 3;
+          _col[0] = RGB[q]; _col[1] = RGB[q + 1]; _col[2] = RGB[q + 2];
+          return _col;
+        },
+        // waterHeight deliberately OMITTED: the flat sea-level plane below stays
+        // the water representation (unchanged overlay); sea beds render air-topped.
+      };
+      for (let cj = 0; cj < SX; cj++) for (let ci = 0; ci < SX; ci++) {
+        if (chunkMaxH[cj * SX + ci] - baseY <= yBase) continue; // segment can't touch this chunk
+        const chunk = VM.buildChunk(ox / SEG + ci, oz / SEG + cj, provider);
+        if (!chunk.quadCount) continue;       // GPU gate: indexCount>0 (plasma:356)
+        const geom = new THREE.BufferGeometry();
+        // mesher typed arrays adopted ZERO-COPY (Float32 pos/norm/col, Uint32 idx)
+        geom.setAttribute("position", new THREE.BufferAttribute(chunk.positions, 3));
+        geom.setAttribute("normal", new THREE.BufferAttribute(chunk.normals, 3));
+        geom.setAttribute("color", new THREE.BufferAttribute(chunk.colors, 3));
+        geom.setIndex(new THREE.BufferAttribute(chunk.indices, 1));
+        geom.computeBoundingSphere();
+        const cm = new THREE.Mesh(geom, mat);
+        // placement = matrix + integer shift (engine instance transform, plasma §6 item 6).
+        // The mesher emits VOXEL-unit geometry (0..32); the scene-unit scale lives in
+        // the transform (never baked), exactly like the engine's per-instance matrix.
+        cm.position.set(ci * SEG * s, (yBase - baseY) * s, cj * SEG * s);
+        cm.scale.setScalar(s);
+        mesh.add(cm);
+        chunks.push({ mesh: cm, lx: cm.position.x + 16 * s, ly: cm.position.y + 16 * s, lz: cm.position.z + 16 * s });
+        triCount += chunk.indices.length / 3;
+        vertCount += chunk.positions.length / 3;
+        quadTotal += chunk.quadCount;
+        chunkBuilt++;
+      }
+    }
+    const msMesh = performance.now() - tMesh0;
 
 // WATER SURFACE: the game renders water voxels topping out at sea level; a
     // transparent plane at SEA across the zone reads the same.
@@ -323,7 +420,7 @@ const occ = new Set();
       // the disassembly): tree/rock voxels from the game's own per-voxel walk,
       // not the hand-written Landmark shapes. groundHeight is the terrain height
       // under the cell; v.z returns relative to it.
-      const gi = Math.round(ti / STEP), gj = Math.round(tj / STEP);
+      const gi = Math.min(N - 1, ti + 8), gj = Math.min(N - 1, tj + 8); // exact tile centre, pitch-1 grid
       const groundH = H[gj * N + gi];
       const shape = window.Organic025 ? window.Organic025.build(f.tx, f.tz, f.kind, groundH) : [];
       featVoxCount += shape.length;
@@ -360,21 +457,24 @@ const occ = new Set();
 
     // REAL road posts (roads025.js = FUN_1800fd5b0): one column of posts per
     // 16-cell, grounded on the terrain surface like the features above.
-    const rPositions = [], rColors = [], rIndices = [];
+    const rPositions = [], rColors = [], rNormals = [], rIndices = [];
     let rvc = 0;
     if (window.Roads025) {
       for (let ctz = Math.floor(oz / 16); ctz < Math.floor((oz + SZ) / 16); ctz++) {
         for (let ctx = Math.floor(ox / 16); ctx < Math.floor((ox + SZ) / 16); ctx++) {
           const posts = window.Roads025.build(ctx, ctz, 0);
           if (!posts.length) continue;
-          const gi = Math.min(N - 1, Math.max(0, Math.round((ctx * 16 + 8 - ox) / STEP)));
-          const gj = Math.min(N - 1, Math.max(0, Math.round((ctz * 16 + 8 - oz) / STEP)));
+          const gi = Math.min(N - 1, Math.max(0, ctx * 16 + 8 - ox));
+          const gj = Math.min(N - 1, Math.max(0, ctz * 16 + 8 - oz));
           const groundZ = H[gj * N + gi] - baseY;
           for (const v of posts) {
             const x0 = (ctx * 16 + v.x - ox) * s, z0 = (ctz * 16 + v.z - oz) * s;
             const y0 = (groundZ + v.y) * s;
             rPositions.push(x0, y0, z0, x0, y0, z0 + s, x0 + s, y0, z0 + s, x0 + s, y0, z0);
-            for (let k = 0; k < 4; k++) rColors.push(v.c[0] / 255, v.c[1] / 255, v.c[2] / 255);
+            // Up-normals: solid.vert does normalize(normalMatrix*normal); with the
+            // attribute absent the generic (0,0,0) makes lighting NaN/black (the
+            // whole roads sheet rendered as a black slab, observed 2026-12-05).
+            for (let k = 0; k < 4; k++) { rNormals.push(0, 1, 0); rColors.push(v.c[0] / 255, v.c[1] / 255, v.c[2] / 255); }
             rIndices.push(rvc, rvc + 1, rvc + 2, rvc, rvc + 2, rvc + 3); rvc += 4;
           }
         }
@@ -389,6 +489,11 @@ const occ = new Set();
     if (window.RoadNet025) {
       const RN = window.RoadNet025;
       // Heights snap to THIS mesh's LOD grid so paving sits flush on the terrain.
+      // Heights snap to the COARSE sample stride (meshStep), exactly like the
+      // pre-voxel-mesher viewer: paving caps keyed off per-voxel-exact column
+      // tops turn the dense roadnet stamping into a contiguous sheet; the old
+      // corner-sample heights keep the caps reading as discrete paving.
+      const STEP = meshStep();
       const heightAtMesh = (wx, wz) => {
         const gi = Math.min(N - 1, Math.max(0, Math.round((wx - ox) / STEP)));
         const gj = Math.min(N - 1, Math.max(0, Math.round((wz - oz) / STEP)));
@@ -404,7 +509,7 @@ const occ = new Set();
           // COPLANAR with the terrain column top face and lose the depth test.
           const y0 = (v.y - baseY) * s + 0.02;
           rPositions.push(x0, y0, z0, x0, y0, z0 + s, x0 + s, y0, z0 + s, x0 + s, y0, z0);
-          for (let k = 0; k < 4; k++) rColors.push(v.c[0] / 255, v.c[1] / 255, v.c[2] / 255);
+          for (let k = 0; k < 4; k++) { rNormals.push(0, 1, 0); rColors.push(v.c[0] / 255, v.c[1] / 255, v.c[2] / 255); }
           rIndices.push(rvc, rvc + 1, rvc + 2, rvc, rvc + 2, rvc + 3); rvc += 4;
         }
       }
@@ -413,10 +518,11 @@ const occ = new Set();
       (() => { const g = new THREE.BufferGeometry();
         g.setAttribute("position", new THREE.Float32BufferAttribute(rPositions, 3));
         g.setAttribute("color", new THREE.Float32BufferAttribute(rColors, 3));
+        g.setAttribute("normal", new THREE.Float32BufferAttribute(rNormals, 3));
         g.setIndex(rIndices); return g; })(),
       window.TerrainShader.terrainMaterial());
 
-    return { mesh, feats, roads, triangles: Math.round(indices.length / 3 + fvc / 3 + rvc / 3), cells: (N - 1) * (N - 1), minH, maxH, landFrac: landN / (N * N), baseY, heights: H, pitch: STEP, samples: N, roadCells: roadCellCount };
+    return { mesh, feats, roads, triangles: Math.round(triCount + fvc / 3 + rvc / 3), cells: N * N, minH, maxH, landFrac: landN / (N * N), baseY, heights: H, pitch: 1, samples: N, roadCells: roadCellCount, chunks, segs: K, quads: quadTotal, verts: vertCount, chunksBuilt: chunkBuilt, msGrid, msMesh };
   }
 
   function markerSprite(color, label, small) {
@@ -485,6 +591,7 @@ const occ = new Set();
       x0: p.minX, z0: p.minZ, x1: p.maxX, z1: p.maxZ,
       h: T.tileRec(Math.floor(p.cx / 16), Math.floor(p.cz / 16)).h,
     })));
+    const __bakeT0 = performance.now();
     const built = buildChunkMesh(cx, cz);
     modelRoot.add(built.mesh);
     modelRoot.add(built.feats);
@@ -504,8 +611,31 @@ const occ = new Set();
         modelRoot.add(nb.mesh);
         modelRoot.add(nb.feats);
         modelRoot.add(nb.roads);
+        nb.gateOffX = dx * CS * VOXEL_SCALE;
+        nb.gateOffZ = dz * CS * VOXEL_SCALE;
         zoneOff.push(nb);
       }
+    }
+    // Per-frame visible() gates (draw.comp chain, plasma:351-367): one entry
+    // per resident chunk mesh; centres are FINAL scene-space centres (neighbour
+    // groups carry their own offset). Radius = the mesher's chunk bounding
+    // sphere 16*sqrt(3) (voxelmesher025.js:238-239; Mesh.bounds, plasma:213).
+    terrainGates = [];
+    const R_GATE = 16 * Math.sqrt(3) * VOXEL_SCALE;
+    const addGates = (b, offX, offZ) => {
+      for (const c of b.chunks) terrainGates.push({ mesh: c.mesh, center: [c.lx + offX, c.ly, c.lz + offZ], radius: R_GATE });
+    };
+    addGates(built, 0, 0);
+    for (const nb of zoneOff) addGates(nb, nb.gateOffX, nb.gateOffZ);
+    // Bake telemetry (live-verification hook): window.__voxelBake + console.
+    {
+      let qTot = 0, vTot = 0, cTot = 0, gMs = 0, mMs = 0;
+      for (const b of [built].concat(zoneOff)) { qTot += b.quads; vTot += b.verts; cTot += b.chunksBuilt; gMs += b.msGrid; mMs += b.msMesh; }
+      const totalMs = performance.now() - __bakeT0;
+      window.__voxelBake = { view: CS, zones: 1 + zoneOff.length, chunks: cTot, quads: qTot, verts: vTot, segs: built.segs, gridMs: Math.round(gMs), mesherMs: Math.round(mMs), totalMs: Math.round(totalMs) };
+      console.info("[voxel-bake] view=" + CS + " zones=" + (1 + zoneOff.length) + " chunks=" + cTot +
+        " quads=" + qTot + " verts=" + vTot + " segs=" + built.segs +
+        " grid=" + Math.round(gMs) + "ms mesher=" + Math.round(mMs) + "ms total=" + Math.round(totalMs) + "ms");
     }
     const structNodes = [];
 
@@ -681,7 +811,7 @@ function updateHUD(built, sites, zone) {
     document.getElementById("info-landsea").textContent = `${Math.round(built.landFrac * 100)}% / ${Math.round((1 - built.landFrac) * 100)}%`;
     document.getElementById("info-height").textContent = `${built.minH} .. ${built.maxH}`;
     document.getElementById("info-cells").textContent = (zone ? zone.cells : built.cells).toLocaleString() +
-      ` (${VIEW_SIZE}x${VIEW_SIZE} @ mesh LOD ${meshStep()}` + (zone && zone.tiles > 1 ? `, ${zone.tiles}x${zone.tiles} zone` : "") + ")";
+      ` (${VIEW_SIZE}x${VIEW_SIZE} @ 1x voxels · mesher025` + (zone && zone.tiles > 1 ? `, ${zone.tiles}x${zone.tiles} zone` : "") + ")";
     document.getElementById("info-tris").textContent = (zone ? zone.tris : built.triangles).toLocaleString();
     document.getElementById("info-structs").textContent = sites.length + (sites.length ? " (real)" : "");
 
@@ -896,20 +1026,42 @@ ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
   function setMapMode(on) {
     mapMode = on;
     document.getElementById("btn-map").classList.toggle("active", on);
-    document.getElementById("viewer-canvas").style.visibility = on ? "hidden" : "";
+    // The journal render draws on the SAME WebGL renderer (#viewer-canvas stays
+    // visible); #map-canvas is now a transparent 2D overlay: frame/vignette chrome
+    // (findings §6/§7.7 — not in the journal shaders) + click capture. It also
+    // intercepts pointer events, so the 3D orbit handlers never fire in MAP mode.
     document.getElementById("map-canvas").style.display = on ? "block" : "none";
     document.getElementById("hud-title").textContent = (on ? "MAP " : "ZONE ") + `(${chunkX}, ${chunkZ})`;
     document.getElementById("hud-sub").textContent = on
       ? "MAP VIEW · CLICK MOVE · ESC / MAP = 3D"
       : "REAL 0.2.5 TERRAIN · 1 ZONE = 64×64 UNITS (1x VOXELS)";
-document.getElementById("hud-hint").textContent = on
+    document.getElementById("hud-hint").textContent = on
       ? "MAP: CLICK MOVE CHUNK · ESC / MAP BUTTON = 3D VIEW"
       : "DRAG: ORBIT · RIGHT-DRAG: PAN · SCROLL: ZOOM · ARROWS: MOVE CHUNK";
     if (on) drawMapView();
   }
 
+  // Rebuild/refresh the MapRender025 journal render for the current zone origin,
+  // then repaint the 2D overlay (frame along the projected book-space clip rect,
+  // vignette, info chip). The tile bake itself lives in js/maprender025.js.
   function drawMapView() {
-    const t0 = performance.now();
+    const __d0 = performance.now();
+    const vp = document.getElementById("viewport");
+    const W = Math.max(64, vp.clientWidth), H = Math.max(64, vp.clientHeight);
+    const ox = chunkX * VIEW_SIZE, oz = chunkZ * VIEW_SIZE;
+    if (!mapRT || mapRT.ox !== ox || mapRT.oz !== oz) {
+      if (mapRT) mapRT.dispose();
+      mapRT = window.MapRender025.build({ THREE: THREE, ox: ox, oz: oz, span: MAP_SPAN });
+      mapRT.ox = ox; mapRT.oz = oz;
+      console.info("[map] build ms=" + Math.round(performance.now() - __d0) +
+        " tris=" + mapRT.stats.tris + " sprites=" + mapRT.stats.sprites);
+    }
+    mapRT.refit(W / Math.max(1, H));
+    drawMapOverlay();
+    console.info("[map] drawMapView total ms=" + Math.round(performance.now() - __d0));
+  }
+
+  function drawMapOverlay() {
     const canvas = document.getElementById("map-canvas");
     const vp = document.getElementById("viewport");
     const W = Math.max(64, vp.clientWidth), H = Math.max(64, vp.clientHeight);
@@ -919,167 +1071,69 @@ document.getElementById("hud-hint").textContent = on
     }
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-const T = window.TGen, S = window.Structures;
-const WD = window.World2019;
-    // the same ZONE the 3D view builds (VIEW_SIZE up to 1024, and the mesh stage
-    // already fills that zone out of the engine caches — mapStep is a multiple of
-    // every mesh pitch, so at VIEW:1024 this pass is cache hits, not a second bake)
-    const ox = chunkX * VIEW_SIZE, oz = chunkZ * VIEW_SIZE;
-    const STEP = mapStep();
-    const N = MAP_SPAN / STEP + 1;
-    const Hh = new Float32Array(N * N);
-    const off = document.createElement("canvas");
-    off.width = N; off.height = N;
-    const img = off.getContext("2d").createImageData(N, N);
-    for (let j = 0; j < N; j++) {
-      for (let i = 0; i < N; i++) {
-        const q = j * N + i;
-        const wx = ox + i * STEP, wz = oz + j * STEP;
-        // one surfaceInfo per sample: level (sea 0) + street + region biome
-        const sf = WD ? WD.surfaceInfo(wx, wz) : null;
-        const h = sf ? T.SEA + sf.level : T.heightRaw(wx, wz);
-        Hh[q] = h;
-        let r, g, b;
-        if (h < T.SEA) {
-          // rivers and lakes alike: everything the water plane covers, depth-darkened
-          const depth = Math.min(1, (T.SEA - h) / 120);
-          r = 40 - 22 * depth; g = 96 - 36 * depth; b = 150 - 40 * depth;
-        } else {
-          const tint = (sf && sf.biome >= 0 && MAP_BIOME_RGB[sf.biome]) || MAP_BIOME_UNKNOWN;
-          r = tint[0]; g = tint[1]; b = tint[2];
-          // Roads: NO continuous sf.street blend here any more — the map's road layer
-          // is drawn below from the same discrete stamped-cell source as the 3D view
-          // (roadnet025.js; the field approximation was disproved by the 2026-12-04
-          // roads RE, F-divergence D1). Brown keeps the legacy map-road hue (old
-          // blend target 152,112,72).
-        }
-        // hillshade against a NW light so ridges read like the game map (west/north
-        // neighbours are already in Hh on the row-major walk)
-        let shade = 1;
-        if (i > 0 && j > 0) {
-          const slope = (h - Hh[q - 1] + h - Hh[q - N]) * 0.06;
-          shade = 1 + Math.max(-0.45, Math.min(0.45, slope));
-        }
-        const o = q * 4;
-        img.data[o] = Math.max(0, Math.min(255, r * shade));
-        img.data[o + 1] = Math.max(0, Math.min(255, g * shade));
-        img.data[o + 2] = Math.max(0, Math.min(255, b * shade));
-        img.data[o + 3] = 255;
-      }
+    ctx.clearRect(0, 0, W, H);
+    if (!mapRT) return;
+    // White hard-edge frame stroked along the PROJECTED book-space clip rectangle:
+    // the native edge is the journal rectangle discard (journal §4); a painted
+    // border still has no traced owner (§6 OPEN), so it stays overlay chrome (§7.7).
+    const cam = mapRT.camera;
+    const pts = [];
+    for (const v of mapRT.clipCorners) {
+      const p = v.clone().project(cam);
+      pts.push([(p.x * 0.5 + 0.5) * W, (1 - (p.y * 0.5 + 0.5)) * H]);
     }
-    off.getContext("2d").putImageData(img, 0, 0);
-    const side = Math.max(120, Math.min(W, H) - 28);
-    const mx = Math.round((W - side) / 2), my = Math.round((H - side) / 2);
-    mapGeom = { x: mx, y: my, w: side, h: side, ox, oz, span: MAP_SPAN };
-    ctx.fillStyle = "#0b0e17"; ctx.fillRect(0, 0, W, H);
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(off, mx, my, side, side);
-    // dark vignette at the edges, like the game map
-    const vg = ctx.createRadialGradient(W / 2, H / 2, side * 0.34, W / 2, H / 2, side * 0.78);
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+    // dark edge vignette over the panel (viewer chrome until a native owner lands)
+    const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.36,
+      W / 2, H / 2, Math.max(W, H) * 0.72);
     vg.addColorStop(0, "rgba(0,0,0,0)");
-    vg.addColorStop(1, "rgba(0,0,0,0.55)");
-    ctx.fillStyle = vg;
-    ctx.fillRect(mx, my, side, side);
-
-    // Discrete road cells (roadnet025.js — village ring/cross stamps + seam corridors):
-    // one rect per stamped 16-unit cell, so the map shows the real stamped geometry
-    // (discrete chains), never a continuous smear. Cheap: cells() is cache-backed and
-    // this is pure fillRect over a few hundred cells at most.
-    if (window.RoadNet025) {
-      const rcList = window.RoadNet025.cells(ox, oz, ox + MAP_SPAN, oz + MAP_SPAN);
-      if (rcList.length) {
-        ctx.save();
-        ctx.beginPath(); ctx.rect(mx, my, side, side); ctx.clip();
-        const cellPx = Math.max(1.5, (16 / MAP_SPAN) * side);
-        for (const rc of rcList) {
-          const px = mx + ((rc.wx0 - ox) / MAP_SPAN) * side;
-          const py = my + ((rc.wz0 - oz) / MAP_SPAN) * side;
-          ctx.fillStyle = (rc.srcs.length === 1 && rc.srcs[0] === "seam") ? "#96703f" : "#a87f4a";
-          ctx.fillRect(px, py, cellPx, cellPx);
-        }
-        ctx.restore();
-      }
-    }
-
-    ctx.save();
-    ctx.beginPath(); ctx.rect(mx, my, side, side); ctx.clip(); // markers stay in the frame
-    ctx.textAlign = "center"; ctx.textBaseline = "middle";
-// Region labels: the nearest few land regions to the view centre, drawn at
-    // their real landCenter. World2019 exposes no place-name table (no
-    // findNearestPlace), so the region biome is the nearest thing it has.
-    const sites = S.sitesInRect(ox, oz, ox + MAP_SPAN, oz + MAP_SPAN);
-    if (WD && WD.landCenter) {
-      const reg = WD.findNearestRegion(ox + MAP_SPAN / 2, oz + MAP_SPAN / 2);
-      const seen = new Set();
-      for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) {
-        const key = (reg.x + di) + "," + (reg.y + dj);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const c = WD.landCenter(reg.x + di, reg.y + dj);
-        const px = mx + ((c.x - ox) / MAP_SPAN) * side, py = my + ((c.y - oz) / MAP_SPAN) * side;
-        if (px < mx + 30 || px > mx + side - 30 || py < my + 30 || py > my + side - 30) continue;
-        const name = ((WD.BIOME_NAME[WD.landBiome(reg.x + di, reg.y + dj) + 1] || "?").toUpperCase()) + " REGION";
-        ctx.font = "bold 13px monospace";
-        ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,0.75)";
-        ctx.strokeText(name, px, py);
-        ctx.fillStyle = "rgba(232,238,246,0.92)";
-        ctx.fillText(name, px, py);
-      }
-      // the containing region is always worth naming, even when its land centre
-      // falls outside a 1024-unit window (land cells are 8192 units wide)
-      const here = ((WD.BIOME_NAME[WD.landBiome(reg.x, reg.y) + 1] || "?")).toUpperCase();
-      ctx.font = "bold 12px monospace";
-      ctx.strokeStyle = "rgba(0,0,0,0.75)"; ctx.lineWidth = 3;
-      ctx.strokeText(here + " REGION", mx + 8, my + side - 10);
-      ctx.fillStyle = "rgba(232,238,246,0.92)";
-      ctx.fillText(here + " REGION", mx + 8, my + side - 10);
-    }
-    // POI / small-structure markers — the same recorded site list the 3D view uses
-    // for its LAYER 2 witness pins (structures.js SITES).
-for (const s of sites) {
-      const px = mx + ((s.cx - ox) / MAP_SPAN) * side;
-      const py = my + ((s.cz - oz) / MAP_SPAN) * side;
-      if (px < mx || px > mx + side || py < my || py > my + side) continue;
-      const c = "#" + S.familyColor(s.selector).toString(16).padStart(6, "0");
-      ctx.fillStyle = c;
-      ctx.fillRect(px - 2.5, py - 2.5, 5, 5);
-      ctx.lineWidth = 1; ctx.strokeStyle = "rgba(0,0,0,0.65)";
-      ctx.strokeRect(px - 3, py - 3, 6.5, 6.5);
-      if (py < my + 26) continue; // chip would straddle the frame — pin still shows
-      const label = (s.name || S.kindName(s.selector)).toUpperCase();
-      ctx.font = "bold 11px monospace";
-      const tw = Math.min(side * 0.6, ctx.measureText(label).width + 8);
-      ctx.fillStyle = "rgba(5,6,10,0.78)";
-      ctx.fillRect(px - tw / 2, py + 6, tw, 13);
-      ctx.strokeStyle = c;
-      ctx.strokeRect(px - tw / 2, py + 6, tw, 13);
-      ctx.fillStyle = c;
-      ctx.fillText(label, px, py + 12.5);
-    }
-    ctx.restore();
-    // white border frame + the zone origin text (same frame the minimap draws)
-    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
-    ctx.strokeRect(mx - 2, my - 2, side + 4, side + 4);
-ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    vg.addColorStop(1, "rgba(0,0,0,0.5)");
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
     ctx.font = "bold 12px monospace";
-    const mapInfo = `ZONE ORIGIN ${ox}, ${oz} · ${N - 1}x${N - 1} SAMPLES @ ${STEP}u · ${sites.length} POI · ${Math.round(performance.now() - t0)}ms`;
+    const st = mapRT.stats;
+    const info = `ZONE ORIGIN ${mapRT.ox}, ${mapRT.oz} · ${(st.tris / 1000) | 0}k TRIS · ${st.sprites} SPRITES · ${st.ms}ms BAKE`;
     ctx.fillStyle = "rgba(0,0,0,0.7)";
-    ctx.fillRect(mx, my - 20, Math.min(side, ctx.measureText(mapInfo).width + 12), 16);
+    ctx.fillRect(8, 8, Math.min(W - 16, ctx.measureText(info).width + 12), 16);
     ctx.fillStyle = "rgba(255,255,255,0.85)";
-    ctx.fillText(mapInfo, mx + 6, my - 8);
-    canvas.dataset.drawMs = String(Math.round(performance.now() - t0));
-    canvas.dataset.poi = String(sites.length);
+    ctx.fillText(info, 14, 20);
+    canvas.dataset.drawMs = String(st.ms);
+    canvas.dataset.poi = String(st.sprites);
   }
 
   function bindMapClick() {
     document.getElementById("map-canvas").addEventListener("click", (e) => {
-      if (!mapMode || !mapGeom) return;
+      if (!mapMode || !mapRT) return;
       const rect = e.currentTarget.getBoundingClientRect();
-      // same intent as bindMinimapClick: the clicked point becomes the view centre
-      const fx = (e.clientX - rect.left - mapGeom.x) / mapGeom.w, fy = (e.clientY - rect.top - mapGeom.y) / mapGeom.h;
-      if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;   // outside the frame
-      const wx = mapGeom.ox + fx * mapGeom.span, wz = mapGeom.oz + fy * mapGeom.span;
-      loadChunk(Math.round((wx - VIEW_SIZE / 2) / VIEW_SIZE), Math.round((wz - VIEW_SIZE / 2) / VIEW_SIZE));
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -(((e.clientY - rect.top) / rect.height) * 2 - 1));
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(ndc, mapRT.camera);
+      // same intent as bindMinimapClick: the clicked point becomes the view centre.
+      // Intersect the mid-relief plane (the tilted camera sees columns at many
+      // heights; one plane keeps the click→chunk math stable and predictable).
+      // Scene space is zone-centred and FIELD_SCALE-scaled (maprender025.js), so
+      // invert back to world before the chunk math.
+      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -mapRT.pickPlaneY);
+      const hit = new THREE.Vector3();
+      if (!ray.ray.intersectPlane(plane, hit)) return;
+      const wx = mapRT.cx + hit.x / mapRT.scale;
+      const wz = mapRT.cz + hit.z / mapRT.scale;
+      const ox = mapRT.ox, oz = mapRT.oz;
+      if (wx < ox || wx > ox + MAP_SPAN || wz < oz || wz > oz + MAP_SPAN) return;
+      // dev diagnostic: phase timing for live verification (read-only console)
+      const __t0 = performance.now();
+      try {
+        loadChunk(Math.round((wx - VIEW_SIZE / 2) / VIEW_SIZE),
+                  Math.round((wz - VIEW_SIZE / 2) / VIEW_SIZE));
+      } finally {
+        console.info("[map] click→loadChunk ms=" + Math.round(performance.now() - __t0));
+      }
     });
   }
 
@@ -1201,6 +1255,12 @@ bindToolbar();
   else init();
 
   // Read-only dev hook for live verification sessions (snapshots closure state).
+  window.__cwoHandles = {
+    get scene() { return scene; },
+    get renderer() { return renderer; },
+    get camera() { return camera; },
+    get modelRoot() { return modelRoot; },
+  };
   window.__cwoDbg = function () {
     return {
       hasRoot: !!modelRoot,
@@ -1212,6 +1272,7 @@ bindToolbar();
       tgt: orbit ? [Math.round(orbit.target.x * 10) / 10, Math.round(orbit.target.y * 10) / 10, Math.round(orbit.target.z * 10) / 10] : null,
       rad: orbit ? Math.round(orbit.radius * 10) / 10 : null,
       showStructures: showStructures, mapMode: mapMode, VIEW_SIZE: VIEW_SIZE,
+      gates: terrainGates.length ? [terrainGates.filter(function (g) { return g.mesh.visible; }).length, terrainGates.length] : null,
       inScene: !!(modelRoot && scene && scene.children.indexOf(modelRoot) >= 0),
       sceneKids: scene ? scene.children.length : -1,
       errs: (window.__errs || []).slice(-6),

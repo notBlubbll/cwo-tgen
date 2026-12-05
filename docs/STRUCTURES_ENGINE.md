@@ -569,12 +569,16 @@ dominant-class height offset `min(1,(w−0.5)·10)·(0.75·min(1,x·0.1)+0.25)·
 2026-12-05:** no inner `min(1,x·0.1)` term exists; see `.opencode-findings/cwo-terrain-gen-decompile-2026-12-04.md`),
 `FUN_18011a750` (5-channel histogram on `cell+0x12`), `FUN_18011a360` (7-channel on `cell+0xd` + water-edge
 blend `(f·(−0.125)+1)²·(3−2f)`, `f = √(dx²+dy²)`, **guard is `d² < 64`, i.e. `d < 8`** — the earlier "f < 64"
-reading conflated squared distance with distance). **Port divergence (2026-12-05):** `tgen.js`'s `b110` runs
-its height/width terms on fabricated constants and dead fields (`i5={4,16,48,112}`, `b6≡0`, `typ≡0`,
+reading conflated squared distance with distance). **Port divergence (2026-12-05):** `tgen.js`'s `b110` still
+runs its height/width terms on the ported stand-in fields (`i5={4,16,48,112}`, `b6≡0`, `typ≡0`,
 noise-derived `zt`/`b13`) where the real `FUN_180111db0` consumes live record bytes (`+0x00` LEVEL, `+0x0a` s8,
 `+0x0c`, `+0xd`/`+0xf` kind gate incl. the `{1,0x1c}` mask set, `+0x12` class switch, `+0x13` flag) — the
-viewer's aggregate is a stand-in until the per-cell property records are ported (same case-(b) gap as
-`columnLayers`).
+viewer's aggregate stays a stand-in until the per-cell property records are ported (same case-(b) gap as
+`columnLayers`). **Fixed 2026-12-05** (`8d9880c`, smoke-verified): `waterFactor`/`zoneEdgeCov` parity
+(stripes → the binary's diagonal checkerboard) and distance (anchor corner → nearer);
+`b110`'s warp axis-swap restored — so that part of the divergence is closed; the stand-in fields above
+remain, and `b110` still has no JS caller (`heightRaw` goes through `world2019.height`), which the
+terrain-gen RE confirmed is **pure 2019 lineage** (0/17 characteristic constants differ).
 
 ---
 
