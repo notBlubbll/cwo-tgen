@@ -170,9 +170,16 @@ function onResize() {
 
   function disposeModel() {
     if (!modelRoot) return;
-    modelRoot.traverse((obj) => {
-      if (obj.isMesh) { if (obj.geometry) obj.geometry.dispose(); if (obj.material) obj.material.dispose(); }
-    });
+    // Direct children only: zone-cached bakes (userData.cachedBake) are re-parented
+    // into the NEXT modelRoot and must survive — only per-load content (structure
+    // mesh, site pins) is freed here. Cached GPU buffers die on LRU eviction
+    // (evictBakeCache) or a VIEW_SIZE change (resetBakeCache) instead.
+    for (const child of modelRoot.children) {
+      if (child.userData && child.userData.cachedBake) continue;
+      child.traverse((obj) => {
+        if (obj.isMesh) { if (obj.geometry) obj.geometry.dispose(); if (obj.material) obj.material.dispose(); }
+      });
+    }
     scene.remove(modelRoot);
     modelRoot = null;
     terrainGates = []; // gates reference disposed meshes; tick() must not touch them
@@ -243,6 +250,98 @@ function onResize() {
     for (let i = 0; i < terrainGates.length; i++) {
       const g = terrainGates[i];
       g.mesh.visible = VoxelMesher025.visible(g.center, g.radius, _camPos, dvd, _gateOpts);
+    }
+  }
+
+  // ── Per-ZONE terrain bake cache ──────────────────────────────────────────────
+  // buildChunkMesh(cx,cz) is a pure function of (cx, cz, VIEW_SIZE): every input
+  // (heights via World2019.height, colours via TerrainMaterial, cave carving,
+  // organic features, road posts/stamps, water plane) derives from world coords
+  // alone — setFlatSites only feeds TGen's World2019-less fallback, and every
+  // module cache (TGen TRC/HC/WC/ZC, World2019 HT/SURF, RoadNet025 stamps,
+  // TerrainMaterial layers) is deterministic memoisation. So each chunk's bake is
+  // built ONCE, bucketed under its GAME ZONE (1024 world units per axis,
+  // floor(w/1024)) and re-parented into later modelRoots: panning inside a zone
+  // reuses geometry instead of re-paying the ~70 s full-res bake. Eviction keeps
+  // the zones on screen plus MAX_CACHED_ZONES spare (LRU) and disposes the
+  // evicted GPU buffers, so crossing many zones cannot balloon memory.
+  const ZONE_UNITS = 1024;         // one game zone = BlocksPerZone * 16 voxels (BPZ)
+  const MAX_CACHED_ZONES = 2;      // spare zones retained beyond the displayed ones
+  const _bakeCache = new Map();    // "zx,zz" -> { chunks: Map("cx,cz" -> built), use }
+  let _bakeClock = 0;              // LRU stamp
+  let _cacheViewSize = VIEW_SIZE;  // VIEW_SIZE cycle invalidates every baked geometry
+  let _bakeHits = 0, _bakeMisses = 0, _bakeFreshMs = 0, _bakeFreshGridMs = 0, _bakeFreshMeshMs = 0;
+
+  function zoneKeyOf(cx, cz) {
+    return Math.floor((cx * VIEW_SIZE) / ZONE_UNITS) + "," +
+           Math.floor((cz * VIEW_SIZE) / ZONE_UNITS);
+  }
+
+  function disposeBake(b) {
+    // Free an evicted bake's GPU buffers. Materials are per-bake (every
+    // buildChunkMesh call creates its own ShaderMaterial/Lambert instances), so
+    // disposing here cannot touch anything the live scene still uses. Shared
+    // materials within one bake may be disposed several times — harmless in
+    // three.js (dispose just dispatches once effectively).
+    for (const root of [b.mesh, b.feats, b.roads]) {
+      root.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) o.material.dispose();
+      });
+    }
+  }
+
+  function resetBakeCache() {
+    for (const z of _bakeCache.values()) for (const b of z.chunks.values()) disposeBake(b);
+    _bakeCache.clear();
+    _cacheViewSize = VIEW_SIZE;
+  }
+
+  function bakedChunk(cx, cz) {
+    if (VIEW_SIZE !== _cacheViewSize) resetBakeCache(); // view extent changed -> all bakes stale
+    const zkey = zoneKeyOf(cx, cz);
+    let z = _bakeCache.get(zkey);
+    if (!z) { z = { chunks: new Map(), use: 0 }; _bakeCache.set(zkey, z); }
+    z.use = ++_bakeClock;
+    const ckey = cx + "," + cz;
+    let b = z.chunks.get(ckey);
+    if (b) { _bakeHits++; return b; }
+    const t0 = performance.now();
+    b = buildChunkMesh(cx, cz);   // the full-res bake — paid ONCE per chunk per VIEW_SIZE
+    _bakeMisses++;
+    _bakeFreshMs += performance.now() - t0;
+    _bakeFreshGridMs += b.msGrid;
+    _bakeFreshMeshMs += b.msMesh;
+    // Marker: disposeModel() must NOT free these — they belong to the cache and
+    // are only released by eviction (disposeBake) or a VIEW_SIZE change (reset).
+    b.mesh.userData.cachedBake = true;
+    b.feats.userData.cachedBake = true;
+    b.roads.userData.cachedBake = true;
+    z.chunks.set(ckey, b);
+    return b;
+  }
+
+  function placeBake(b, offX, offZ) {
+    // Re-parent bookkeeping: positions are reset on EVERY add (an entry moves
+    // between focus-corner and neighbour-offset roles across loads), and the
+    // bake's terrain material re-syncs the wireframe toggle (buildChunkMesh only
+    // bakes it at build time; feats/roads/water never take wireframe — parity).
+    b.mesh.position.set(offX, 0, offZ);
+    b.feats.position.set(offX, 0, offZ);
+    b.roads.position.set(offX, 0, offZ);
+    b.mat.wireframe = wireframeMode;
+  }
+
+  function evictBakeCache(liveZones) {
+    // Keep every zone the current scene displays (liveZones) plus the
+    // MAX_CACHED_ZONES most recently used others; dispose the rest.
+    const extras = [];
+    for (const [k, z] of _bakeCache) if (!liveZones.has(k)) extras.push([k, z]);
+    if (extras.length <= MAX_CACHED_ZONES) return;
+    extras.sort((a, b) => a[1].use - b[1].use);
+    for (let i = 0; i < extras.length - MAX_CACHED_ZONES; i++) {
+      for (const b of extras[i][1].chunks.values()) disposeBake(b);
+      _bakeCache.delete(extras[i][0]);
     }
   }
 
@@ -522,7 +621,7 @@ const occ = new Set();
         g.setIndex(rIndices); return g; })(),
       window.TerrainShader.terrainMaterial());
 
-    return { mesh, feats, roads, triangles: Math.round(triCount + fvc / 3 + rvc / 3), cells: N * N, minH, maxH, landFrac: landN / (N * N), baseY, heights: H, pitch: 1, samples: N, roadCells: roadCellCount, chunks, segs: K, quads: quadTotal, verts: vertCount, chunksBuilt: chunkBuilt, msGrid, msMesh };
+    return { mesh, feats, roads, mat, triangles: Math.round(triCount + fvc / 3 + rvc / 3), cells: N * N, minH, maxH, landFrac: landN / (N * N), baseY, heights: H, pitch: 1, samples: N, roadCells: roadCellCount, chunks, segs: K, quads: quadTotal, verts: vertCount, chunksBuilt: chunkBuilt, msGrid, msMesh };
   }
 
   function markerSprite(color, label, small) {
@@ -575,7 +674,9 @@ const occ = new Set();
   function loadChunk(cx, cz) {
     const P = window.Places2019;
     chunkX = cx; chunkZ = cz;
-    window.TGen.clearCaches();
+    // No TGen.clearCaches() here: those caches are pure memoisation (deterministic fns
+    // of world position, rows self-capped in tgen.js), so clearing them per load only
+    // forced recomputation — the zone bake cache below is what makes repeat loads cheap.
     disposeModel();
     modelRoot = new THREE.Group();
 
@@ -587,12 +688,21 @@ const occ = new Set();
     // REAL placement behaviour: a site's rect is FLAT ground (the stamper marks the
     // rect and the mesh stage solves a flat base -- docs/TERRAIN_DECOMP.md ss7b /
     // MINIMAP.md). Register real rects BEFORE terrain sampling so heights honour them.
+    // (Only consulted by TGen's World2019-less heightRaw fallback — kept for parity.)
     T.setFlatSites(sites.map(p => ({
       x0: p.minX, z0: p.minZ, x1: p.maxX, z1: p.maxZ,
       h: T.tileRec(Math.floor(p.cx / 16), Math.floor(p.cz / 16)).h,
     })));
     const __bakeT0 = performance.now();
-    const built = buildChunkMesh(cx, cz);
+    _bakeHits = 0; _bakeMisses = 0; _bakeFreshMs = 0; _bakeFreshGridMs = 0; _bakeFreshMeshMs = 0;
+    const liveZones = new Set(); // zones this scene displays — never evicted below
+    const grab = (bx, bz) => {
+      const b = bakedChunk(bx, bz);
+      liveZones.add(zoneKeyOf(bx, bz));
+      return b;
+    };
+    const built = grab(cx, cz);
+    placeBake(built, 0, 0);
     modelRoot.add(built.mesh);
     modelRoot.add(built.feats);
     modelRoot.add(built.roads);
@@ -601,18 +711,17 @@ const occ = new Set();
     // as terrain (features included; structures stay on the focused cell).
     const zoneOff = [];
     if (CS < 1024) {
-      const R = Math.round(1024 / CS);
+      const R = Math.round(ZONE_UNITS / CS);
       for (let dz = 0; dz < R; dz++) for (let dx = 0; dx < R; dx++) {
         if (dx === 0 && dz === 0) continue;
-        const nb = buildChunkMesh(cx + dx, cz + dz);
-        nb.mesh.position.set(dx * CS * VOXEL_SCALE, 0, dz * CS * VOXEL_SCALE);
-        nb.feats.position.set(dx * CS * VOXEL_SCALE, 0, dz * CS * VOXEL_SCALE);
-        nb.roads.position.set(dx * CS * VOXEL_SCALE, 0, dz * CS * VOXEL_SCALE);
+        const nb = grab(cx + dx, cz + dz);
+        const offX = dx * CS * VOXEL_SCALE, offZ = dz * CS * VOXEL_SCALE;
+        placeBake(nb, offX, offZ);
         modelRoot.add(nb.mesh);
         modelRoot.add(nb.feats);
         modelRoot.add(nb.roads);
-        nb.gateOffX = dx * CS * VOXEL_SCALE;
-        nb.gateOffZ = dz * CS * VOXEL_SCALE;
+        nb.gateOffX = offX;
+        nb.gateOffZ = offZ;
         zoneOff.push(nb);
       }
     }
@@ -628,14 +737,20 @@ const occ = new Set();
     addGates(built, 0, 0);
     for (const nb of zoneOff) addGates(nb, nb.gateOffX, nb.gateOffZ);
     // Bake telemetry (live-verification hook): window.__voxelBake + console.
+    // gridMs/mesherMs count ONLY freshly baked chunks — cache hits skip the bake;
+    // fresh/cached report this load's hit split.
     {
-      let qTot = 0, vTot = 0, cTot = 0, gMs = 0, mMs = 0;
-      for (const b of [built].concat(zoneOff)) { qTot += b.quads; vTot += b.verts; cTot += b.chunksBuilt; gMs += b.msGrid; mMs += b.msMesh; }
+      let qTot = 0, vTot = 0, cTot = 0;
+      for (const b of [built].concat(zoneOff)) { qTot += b.quads; vTot += b.verts; cTot += b.chunksBuilt; }
       const totalMs = performance.now() - __bakeT0;
-      window.__voxelBake = { view: CS, zones: 1 + zoneOff.length, chunks: cTot, quads: qTot, verts: vTot, segs: built.segs, gridMs: Math.round(gMs), mesherMs: Math.round(mMs), totalMs: Math.round(totalMs) };
+      window.__voxelBake = { view: CS, zones: 1 + zoneOff.length, chunks: cTot, quads: qTot, verts: vTot,
+        segs: built.segs, gridMs: Math.round(_bakeFreshGridMs), mesherMs: Math.round(_bakeFreshMeshMs),
+        fresh: _bakeMisses, cached: _bakeHits, freshMs: Math.round(_bakeFreshMs), totalMs: Math.round(totalMs) };
       console.info("[voxel-bake] view=" + CS + " zones=" + (1 + zoneOff.length) + " chunks=" + cTot +
         " quads=" + qTot + " verts=" + vTot + " segs=" + built.segs +
-        " grid=" + Math.round(gMs) + "ms mesher=" + Math.round(mMs) + "ms total=" + Math.round(totalMs) + "ms");
+        " grid=" + Math.round(_bakeFreshGridMs) + "ms mesher=" + Math.round(_bakeFreshMeshMs) + "ms" +
+        " fresh=" + _bakeMisses + " cached=" + _bakeHits +
+        " total=" + Math.round(totalMs) + "ms");
     }
     const structNodes = [];
 
@@ -787,6 +902,7 @@ const occ = new Set();
 
     scene.add(modelRoot);
     gridHelper.visible = showGrid;
+    evictBakeCache(liveZones); // LRU: displayed zones always stay; spare zones capped + disposed
 
     const size = (CS < 1024 ? 1024 : CS) * VOXEL_SCALE;
     orbit.desiredTarget.set(size / 2, 1, size / 2);
