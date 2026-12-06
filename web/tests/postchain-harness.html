@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PostChain025 — CWO 0.2.5 post-chain harness</title>
+<link rel="icon" href="data:,"><!-- silence favicon 404 so error counts stay meaningful -->
+<!-- Standalone test page for web/js/postchain025.js. app.js/index.html are
+     owned by another task and are NOT touched; this harness exists only to
+     exercise and screenshot the traced post chain.
+     Chain (per .opencode-findings/cwo-post-chain-2026-12-06.md, cited there
+     as PC): scene -> /2 encode (PC:91) -> TAA filter.frag h=0.95 (PC:101) ->
+     bloom extract @1/4 thr 0.75->1.2 (PC:109-110) -> blur H/V 9-tap
+     (PC:116-123) -> compose + shoulder tonemap knee 0.9/range 0.1 (PC:133-138)
+     -> present sRGB (PC:148-149). FXAA/SSAO absent in 0.2.5 (PC:154-155). -->
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #000; }
+  canvas { display: block; }
+  #ui {
+    position: fixed; top: 10px; left: 10px; z-index: 10;
+    font: 12px/1.5 Consolas, monospace; color: #cfd8e3;
+    background: rgba(10, 14, 24, 0.82); border: 1px solid #2c3a55;
+    border-radius: 6px; padding: 10px 14px; min-width: 260px;
+  }
+  #ui h1 { font-size: 13px; margin: 0 0 6px; color: #ffd479; }
+  #ui label { display: block; cursor: pointer; }
+  #ui .grp { margin-top: 8px; border-top: 1px solid #2c3a55; padding-top: 6px; }
+  #ui .note { color: #7f8ea6; font-size: 11px; }
+  #ui input[type=range] { width: 180px; vertical-align: middle; }
+  #errbox {
+    position: fixed; right: 10px; bottom: 10px; z-index: 10;
+    font: 12px Consolas, monospace; color: #9fe8a6;
+    background: rgba(10, 14, 24, 0.82); border: 1px solid #2c3a55;
+    border-radius: 6px; padding: 6px 10px;
+  }
+  #errbox.bad { color: #ff7b72; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <h1>PostChain025 harness</h1>
+  <label><input type="checkbox" id="cbTaa" checked> TAA resolve (filter.frag, hist 0.95)</label>
+  <label><input type="checkbox" id="cbBloom" checked> Bloom (extract&sup1;&frasl;&#8308; 0.75&rarr;1.2 + blur H/V)</label>
+  <label><input type="checkbox" id="cbTonemap" checked> Tone map (shoulder knee 0.9 / range 0.1)</label>
+  <div class="grp">
+    <label>bloom_amount <span id="baVal">0.25</span>
+      <input type="range" id="baSlider" min="0" max="1" step="0.01" value="0.25"></label>
+    <div class="note">game default OPEN (PC:186); 0.25 recommended start (PC:167)</div>
+    <label>blur step
+      <select id="selStep"><option value="1" selected>1&times; texel</option><option value="3">3&times; texel</option></select></label>
+    <div class="note">exact CPU formula OPEN (PC:124,187); candidates PC:166</div>
+  </div>
+  <div class="grp">
+    <label><input type="checkbox" id="cbOrbit"> Auto-orbit (shows TAA ghost/converge)</label>
+    <div class="note" id="status">init…</div>
+  </div>
+</div>
+<div id="errbox">JS errors: <span id="errCount">0</span></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="../js/postchain025.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  // ---- error accounting (verification hook) ----
+  var errCount = 0;
+  var errBox = document.getElementById("errbox");
+  var errSpan = document.getElementById("errCount");
+  function bump(msg) {
+    errCount++;
+    errSpan.textContent = String(errCount);
+    errBox.classList.add("bad");
+    console.error("[harness]", msg);
+  }
+  window.addEventListener("error", function (e) { bump(e.message + " @" + (e.lineno || "?")); });
+  window.addEventListener("unhandledrejection", function (e) { bump("promise: " + e.reason); });
+
+  // ---- renderer: MSAA-free like the game's forward path (PC:154); we present
+  //      through our own fullscreen copy anyway ----
+  var renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1); // deterministic screenshots
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setClearColor(0x101425, 1); // coverage alpha 1 everywhere (TAA premultiply sanity)
+  document.body.appendChild(renderer.domElement);
+
+  var statusEl = document.getElementById("status");
+  statusEl.textContent = (renderer.capabilities.isWebGL2 ? "WebGL2" : "WebGL1 (half-float may fail)")
+    + " · " + window.innerWidth + "x" + window.innerHeight;
+
+  // ---- test scene: lit plane + coloured boxes + two HDR "glow" boxes whose
+  //      color components exceed 1.0 so they cross the 0.75 bloom threshold
+  //      (PC:109) and the 0.9 tonemap knee (PC:135). Peaks stay <= ~2.0 pre-
+  //      divide except deliberately-clipped one below, mirroring the game's
+  //      clip-at-2.0 quirk (PC:113). ----
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x101425);
+
+  var ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(36, 36),
+    new THREE.MeshStandardMaterial({ color: 0x8a97a8, roughness: 0.95, metalness: 0.0 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+
+  var sun = new THREE.DirectionalLight(0xfff2dd, 1.25);
+  sun.position.set(6, 9, 4);
+  scene.add(sun);
+  scene.add(new THREE.AmbientLight(0x38455c, 0.9));
+
+  function box(w, h, d, x, z, matOpts) {
+    var m = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshStandardMaterial(matOpts)
+    );
+    m.position.set(x, h / 2, z);
+    scene.add(m);
+    return m;
+  }
+  box(2.2, 2.2, 2.2, -3.2, -1.5, { color: 0xc0453a, roughness: 0.7 });
+  box(1.6, 3.4, 1.6,  0.4, -3.0, { color: 0x3a7ac0, roughness: 0.6 });
+  box(2.6, 1.2, 1.8,  3.4,  0.8, { color: 0x4aa05a, roughness: 0.8 });
+  box(1.2, 1.2, 1.2, -1.2,  2.6, { color: 0xd8b23a, roughness: 0.5 });
+
+  function glowBox(w, h, d, x, z, r, g, b) {
+    var m = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b) }) // raw >1 components, no sRGB conversion in r128
+    );
+    m.position.set(x, h / 2 + 0.4, z);
+    scene.add(m);
+    return m;
+  }
+  glowBox(1.1, 1.1, 1.1,  1.8,  2.2, 1.90, 0.55, 0.20); // peak 1.90 -> strong bloom, tonemap shoulder bites
+  glowBox(0.9, 0.9, 0.9, -4.6,  2.8, 0.30, 1.20, 1.80); // peak 1.80 teal
+  glowBox(0.7, 0.7, 0.7,  5.2, -3.4, 3.20, 3.20, 3.20); // peak 3.20 -> clips at 2.0 inside the /2 world-color store (PC:113 quirk demo)
+
+  var camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 200);
+  var camR = 12.5, camH = 6.5, camA = Math.PI * 0.28;
+  function placeCamera(a) {
+    camera.position.set(Math.sin(a) * camR, camH, Math.cos(a) * camR);
+    camera.lookAt(0, 1.0, 0);
+  }
+  placeCamera(camA);
+
+  // ---- attach the module under test ----
+  var post = PostChain025.attach(renderer, scene, camera, {
+    bloomAmount: 0.25, // PC:167 recommended start; game default OPEN (PC:186)
+    width: window.innerWidth,
+    height: window.innerHeight,
+  });
+
+  // ---- UI wiring ----
+  function $(id) { return document.getElementById(id); }
+  $("cbTaa").addEventListener("change", function () { post.flags.taa = this.checked; });
+  $("cbBloom").addEventListener("change", function () { post.flags.bloom = this.checked; });
+  $("cbTonemap").addEventListener("change", function () { post.flags.tonemap = this.checked; });
+  $("baSlider").addEventListener("input", function () {
+    post.setBloomAmount(parseFloat(this.value));
+    $("baVal").textContent = (+this.value).toFixed(2);
+  });
+  $("selStep").addEventListener("change", function () {
+    post.setBlurStep(parseInt(this.value, 10)); // INFERRED knob (PC:124,166,187)
+  });
+  var orbit = false;
+  $("cbOrbit").addEventListener("change", function () { orbit = this.checked; });
+
+  window.addEventListener("resize", function () {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    post.resize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  });
+
+  // ---- loop ----
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (orbit) {
+      camA += dt * 0.45;
+      placeCamera(camA);
+    }
+    try {
+      post.render();
+    } catch (e) {
+      bump("render: " + e.message);
+      throw e;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // automation hooks (screenshots / toggles from the outside)
+  window.harness = {
+    post: post, renderer: renderer, scene: scene, camera: camera,
+    errors: function () { return errCount; },
+    setFlag: function (name, v) { post.flags[name] = !!v; $("cb" + name[0].toUpperCase() + name.slice(1)).checked = !!v; },
+    placeCamera: placeCamera,
+  };
+})();
+</script>
+</body>
+</html>
