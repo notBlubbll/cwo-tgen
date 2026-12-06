@@ -255,7 +255,7 @@ function onResize() {
 
   // ── Per-ZONE terrain bake cache ──────────────────────────────────────────────
   // buildChunkMesh(cx,cz) is a pure function of (cx, cz, VIEW_SIZE): every input
-  // (heights via World2019.height, colours via TerrainMaterial, cave carving,
+  // (heights via World2019.height, colours via SurfaceBlock2019.decide, cave carving,
   // organic features, road posts/stamps, water plane) derives from world coords
   // alone — setFlatSites only feeds TGen's World2019-less fallback, and every
   // module cache (TGen TRC/HC/WC/ZC, World2019 HT/SURF, RoadNet025 stamps,
@@ -347,7 +347,7 @@ function onResize() {
 
 function buildChunkMesh(cx, cz) {
     const t0 = performance.now();
-    const T = window.TGen, TM = window.TerrainMaterial;
+    const T = window.TGen, TM = window.TerrainMaterial, SB = window.SurfaceBlock2019;
     const SZ = VIEW_SIZE, s = VOXEL_SCALE;
     const ox = cx * SZ, oz = cz * SZ;
     const N = SZ; // FULL-RES column grid, pitch 1 — true per-voxel geometry, no
@@ -356,12 +356,18 @@ function buildChunkMesh(cx, cz) {
     const H = new Int32Array(N * N);
     const RGB = new Uint8ClampedArray(N * N * 3);
     let minH = Infinity, maxH = -Infinity, landN = 0;
-    // Real layers — columnLayers = FUN_18036d260 weighted window (p5 sand share, p6 = 1-p5, p7/p8 OPEN 0, p9 EXACT 0, p10 INFERRED 0).
+    // Colour authority: SurfaceBlock2019.decide (the 2019 World.cpp decider family —
+    // see the per-column comment below). TerrainMaterial.columnLayers/surfaceColour
+    // (FUN_18036d260 weighted window; p5 sand share, p6 = 1-p5, p7/p8 OPEN 0, p9 EXACT
+    // 0, p10 INFERRED 0) remain only as the no-2019-module fallback.
     // Roads: NO LONGER a continuous streetAmount colour blend (world2019's field is
     // an approximation the 2026-12-04 roads RE disproved — F-divergence D1,
     // .opencode-findings/cwo-roads-seeding-decompile-2026-12-04.md:341). The road
     // source is now the discrete stamped-cell net in roadnet025.js, rendered as
-    // surface voxels on the `roads` mesh below (FUN_1800ed5e0 strip rules).
+    // surface voxels on the `roads` mesh below (FUN_1800ed5e0 strip rules). NOTE:
+    // decide() still ports the SOURCE BlockPath rule (streetAmount > 0.5 retypes the
+    // surface to BlockPath, World.cpp:6495-6497) faithfully — the 0.2.5-era road MESH
+    // draws over the same columns, so both representations coexist by design.
     // Caves (caves025.js = the FUN_1804d3ab0 column carver): a carved column
     // shows the cave floor colour instead of the surface.
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
@@ -369,9 +375,30 @@ function buildChunkMesh(cx, cz) {
       const hq = Math.round(T.heightRaw(wx, wz)); // integer voxel height (floor(level))
       const q = j * N + i;
       H[q] = hq;
-      const layers = TM.columnLayers(wx, wz, hq).lanes;
-      const d = TM.surfaceColour(wx, wz, hq, layers);
-      const rgb = d.rgb;
+      // Colour: the REAL 2019 surface decider family (surfaceblock2019.js — World.cpp
+      // surfaceBlock/coverBlock/columnBlock + earth/rock/grass/sand palettes, steep-slope
+      // rock blends, BlockPath streets, snow caps, river floods). decide() returns
+      // FULL-intensity plasma rgb (components may exceed 255); the pack below halves it
+      // into the engine's voxel bytes (FUN_1800e05e0: min(255, max(0, 0.5*c)), shader
+      // doubles back). TerrainMaterial (0.2.5 stage-11 palette) stays as the fallback
+      // when the 2019 module is absent. Roads remain the discrete stamped-cell net in
+      // roadnet025.js rendered as surface voxels on the `roads` mesh (the F-divergence
+      // D1 finding stands); caves carve below (caves025.js).
+      let sr, sg, sb;
+      if (SB) {
+        const dec = SB.decide(wx, wz);
+        sr = dec.rgb[0]; sg = dec.rgb[1]; sb = dec.rgb[2];
+        // Flooded-river columns store white BlockWater under the game's water
+        // shader (Zone.cpp:2048-2050); the viewer has no per-voxel water shading,
+        // so river tops take the sea-plane tint (0x2a4a8a, built below) instead.
+        // INFERRED — viewer-only substitution; dec.alpha/waterTop/submerged ride
+        // along for any consumer that wants the raw engine semantics.
+        if (dec.type === "WATER") { sr = 42; sg = 74; sb = 138; }
+      } else {
+        const layers = TM.columnLayers(wx, wz, hq).lanes;
+        const d = TM.surfaceColour(wx, wz, hq, layers);
+        sr = d.rgb[0]; sg = d.rgb[1]; sb = d.rgb[2];
+      }
       // Provider colour = FULL-intensity albedo (mesher doc contract: "[r,g,b]
       // 0..255 albedo"). The engine's raw stored voxel byte is half-intensity,
       // but feeding THAT made the sky-modulated output ~half brightness and the
@@ -380,7 +407,6 @@ function buildChunkMesh(cx, cz) {
       // darkens occluded faces (the baked-AO feature). The cave carver's bytes
       // are half-intensity placeholders (caves025.js:155-169) -> x2 onto the
       // same full scale.
-      let sr = rgb[0], sg = rgb[1], sb = rgb[2];
       if (window.Caves025) {
         const cave = window.Caves025.carve(wx, wz, hq);
         if (cave.voxels.length) {
