@@ -465,16 +465,19 @@ function buildChunkMesh(cx, cz) {
       // but feeding THAT made the sky-modulated output ~half brightness and the
       // ported solid.frag contrast curve crushed it to near-black; full albedo
       // reproduces the viewer's previous brightness while the mesher's AO still
-      // darkens occluded faces (the baked-AO feature). The cave carver's bytes
-      // are half-intensity placeholders (caves025.js:155-169) -> x2 onto the
-      // same full scale.
-      if (window.Caves025) {
-        const cave = window.Caves025.carve(wx, wz, hq);
-        if (cave.voxels.length) {
-          const fc = cave.voxels[0].c;
-          sr = fc[0]; sg = fc[1]; sb = fc[2];   // cave colours are already stored halved
-        }
-      }
+      // darkens occluded faces (the baked-AO feature).
+      // Caves (caves025.js = the FUN_1804d3ab0 column carver): NOT consumed here.
+      // The carver's voids are never meshed (this viewer has no cave interior —
+      // app.js only ever sampled voxels[0].c), and its floor bytes are a tagged
+      // OPEN placeholder at HALF intensity (caves025.js:155-169). Painting them
+      // onto the SURFACE recoloured every opened column near-black: the stand-in
+      // density/caveHeight samplers (caves025.js:61-66) open ~37% of surface
+      // columns in open terrain, and the override then double-halved (here +
+      // the pack below + one shader doubling = quarter intensity). Those patches
+      // were the black slabs/ribbons/seams at zone (110,30), verified live
+      // 2026-12-06 by hide-one-layer bisection (terrain-only) + carve-plan map.
+      // The module stays loaded for a future interior pass; the surface colour
+      // authority is SurfaceBlock2019.decide() alone.
       minH = Math.min(minH, hq); maxH = Math.max(maxH, hq);
       if (hq > T.SEA) landN++;
       // Voxel words store HALF-intensity bytes (FUN_1800e05e0:112-126 —
@@ -657,7 +660,15 @@ const occ = new Set();
         if (occ.has(okey(lx + dx, ly + dy, lz + dz))) continue;
         for (const [vx, vy, vz] of verts) {
           fPositions.push((lx + vx) * s, (lz + vz) * s, (ly + vy) * s);
-          fNorms.push(dx, dz, -dy);
+          // Scene Y carries the voxel HEIGHT axis (z): the face normal must map
+          // dy -> scene Y. The old (dx, dz, -dy) sent top faces' normals
+          // horizontal and side faces' normals vertical, so features lit as
+          // under-lit shells (worst under the near-overhead sun of solid.vert).
+          // NOTE: this fixes LIGHTING only — the residual dark-brown read of
+          // tree-ring / shrine-cross feature tiles at distance is the engine's
+          // own FUN_180110d90 tint pair plus organic025.js's OPEN stand-in
+          // cell fields (u4/b11, :264-276), i.e. ported content, not a bug.
+          fNorms.push(dx, dz, dy);
           fColors.push(c[0] / 255, c[1] / 255, c[2] / 255);
         }
         fIndices.push(fvc, fvc + 1, fvc + 2, fvc, fvc + 2, fvc + 3);
@@ -1008,7 +1019,9 @@ const occ = new Set();
           if (cOcc.has(okey2(wx + dx, wy + dy, wz + dz))) continue;
           for (const [vx, vy, vz] of verts) {
             cPositions.push((wx + vx) * s2, (wz + vz) * s2, (wy + vy) * s2);
-            cNorms.push(dx, dz, -dy);
+            // scene Y = voxel z (height): normal maps dy -> scene Y (same fix
+            // as the feature meshes above; was (dx, dz, -dy)).
+            cNorms.push(dx, dz, dy);
             cColors.push(c[0] / 255, c[1] / 255, c[2] / 255);
           }
           cIndices.push(cvc, cvc + 1, cvc + 2, cvc, cvc + 2, cvc + 3);
