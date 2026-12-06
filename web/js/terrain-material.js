@@ -478,13 +478,38 @@
   //         DAT_1805132bc) — it lands on +0x12 (grass/relax side, FUN_1804cce90/
   //         FUN_1801b3ae0), NOT +0x06, and no layer kernel reads it. Skipped
   //         (cluster path OPEN-deep per §A.2.5A).
-  //       - p10 raw scale (0..255) vs materialDecision's band thresholds (0.05/20):
-  //         the §7.3(a)/§A.4 predictive tension — real p10 ≈ carry+255·avgA
-  //         (avgA ∈ [0.25,0.75] default channels → p10 ≈ 64..192) sits ABOVE the
-  //         band everywhere → decider returns type 6 (rock) overwhelmingly. The
-  //         findings shift this onto §6.4 window alignment / decider-threshold
-  //         semantics (no longer explainable by channel fidelity, §A.4). Left
-  //         UNRESOLVED on purpose — do not "fix" by rescaling.
+      //       - p10 raw scale (0..255) vs materialDecision's band thresholds (0.05/20)
+      //         — RESOLVED 2026-12-06, NOT a porting bug. All three inputs re-verified
+      //         EXACT against 0.2.5 (findings
+      //         .opencode-findings\cwo-decoder-p10-tension-2026-12-06.md):
+      //         (i)  param order — FUN_1800e05e0.condensed.c:46-61 passes the six layers
+      //              read from World+0xf8/+0x110/+0x128/+0x140/+0x158/+0x170 into the
+      //              decider's param_5..param_10, i.e. exactly the p5..p10 order used
+      //              here at :804-805. NOT a parameter-order misread.
+      //         (ii) thresholds — .rdata re-dumped this session: 0.5 @DAT_1804fb6e8,
+      //              0.1 @DAT_1804fe518, 0.75 @DAT_1804fe5a0, 10.0 @DAT_1804fe550,
+      //              0.05 @DAT_1804fe628, 20.0 @DAT_1804fb340, 1.0 @DAT_1804fb290.
+      //              The ternary chain at :338-366 matches FUN_1800e0800.condensed.c:27-75
+      //              line for line. NOT a misread compare.
+      //         (iii) p10 — FUN_1804d3ab0:862,875 stores FUN_18036d650's result into
+      //              World+0x170; D650:149-152 reads byte record+0x0c (offset CONFIRMED,
+      //              same 0x18 record stride as D260's +0x00/+0x06/+0x14 reads) and
+      //              :162-163 divides by Σw with NO /255 anywhere (unlike D260, which
+      //              does divide the +0x06 lanes by DAT_1804fef74). L6 IS the raw byte
+      //              mean. The byte is the placer's trunc(carry + 255·max(0,avgA)).
+      //         CONSEQUENCE: for normal terrain avgA ∈ [0.25,0.75] ⇒ p10 ≈ 64..192, which
+      //         exceeds BOTH band tops (0.05 and 20), so the decider's `else` branch
+      //         (:73-74, rock + type 6) is the engine's intended BASE material for nearly
+      //         every column. Ground(5) needs p10 ≤ 0, i.e. Σw ≤ 0 — an EMPTY window (D650
+      //         returns its initial 0); Sand(9) needs mask ∧ p10 ≤ 10, i.e. avgA ≈ 0.
+      //         The bands are DEGENERATE-WINDOW detectors, not a beach/ground selector.
+      //         Measured on a 16×16 grid: p10 ∈ [79.5,170.0] mean 127.5, mask 0/256, and
+      //         the type histogram is 100% type 6 for BOTH p10 raw and p10/255 — so the
+      //         "divide by 255" fix is ruled out empirically as well as by the binary.
+      //         DO NOT rescale p10. The natural Sand(9)/Ground(5) mix must come from the
+      //         override layers still OPEN above (grass gate + the post-grass sand
+      //         override), per cwo-grass-surface-rule-2026-12-05.md:16 "Grass is NOT
+      //         decided by the material decider … the decider is the BASE".
   //       - §6.4 window-copy alignment; poiplacer UNRESOLVED #2 (qa/qb axis
   //         assignment — the cover()↔slot pairing below follows the decompiles:
   //         detail sampler qB↔dx / qA↔dz (axis swap, UNCERTAIN-high-conf carried),
