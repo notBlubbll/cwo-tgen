@@ -580,6 +580,20 @@ viewer's aggregate stays a stand-in until the per-cell property records are port
 remain, and `b110` still has no JS caller (`heightRaw` goes through `world2019.height`), which the
 terrain-gen RE confirmed is **pure 2019 lineage** (0/17 characteristic constants differ).
 
+**The placer blend — decoded 2026-12-06** (`.opencode-findings/cwo-placer-layer-blend-2026-12-06.md`; three
+independent runs agree on the blend, differ on how far the record bytes alone carry it): per cell the POI
+placer rewrites `LEVEL′ (+0) = (avgH + 100(m³−m) < 65535) ? trunc(carry + max(0, avgH + 100(m³−m))) : 0xFFFF`
+(plus chained additive river/noise refinements L1/L2), `byte(+0x0c) = (avgB ≤ 1) ? trunc(carry +
+255·max(0,·)) : 0xFF` (the real p10), `+0x0d` same shape on ch3 with waterway `→2` / score-gate `→4`
+overrides, `+0x06 = clamp(score·50+10+old, 0, 255)` with waterway arms `min(10, 100·fVar72)` (the real p5
+source), `+0x05 = −max(0, L − 506)`, and `+0x14` OR-sticky bits (bit7 ⇔ ch3n > 0.1, bit6 ⇔ ch5_raw > 0.1;
+the reader-side proof `FUN_18036d260.condensed.c:212-213` pins the record base). ch1/ch2/ch3/ch5 come from
+detail sampler `FUN_1802390b0`'s Σw² accumulations over **runtime feature tables** at `param_1−0x54…`
+(`100·(feat³−feat)` correction) — so real p5/p7/p8/p10 stay blocked on M1 (who fills the placer-context
+feature tables), M2 (river sampler `FUN_1802394a0`), M3 (score inputs); one run reads p5/p6 as computable
+formula-wise from the LEVEL′ bytes ÷255 means. The viewer's stand-in `columnLayers` remains until M1-M3 are
+ported or the 2019 source decider family replaces the path (see `surfaceblock2019.js`).
+
 ---
 
 ## 6. Materials — what is placed where, and what each ID is
