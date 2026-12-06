@@ -355,6 +355,14 @@ function buildChunkMesh(cx, cz) {
                   // only serves the structure-placeholder LOD in loadChunk).
     const H = new Int32Array(N * N);
     const RGB = new Uint8ClampedArray(N * N * 3);
+    // Flooded-column mask from the SAME decide() pass below: 1 where the 2019
+    // generator floods the column (valleyWater > ChannelThreshold && height > -5,
+    // Zone.cpp:2040-2051 — BlockWet ground + white BlockWater up to
+    // floor(villageHeight)-1; decide() returns WATER/WET exactly for that branch).
+    // Consumed by the roads wiring so no road surface/post is stamped into a
+    // flooded channel (the 2019 flooded branch places no road and no surface
+    // block at all). See the Roads025 gate below.
+    const floodMask = new Uint8Array(N * N);
     let minH = Infinity, maxH = -Infinity, landN = 0;
     // Colour authority: SurfaceBlock2019.decide (the 2019 World.cpp decider family —
     // see the per-column comment below). TerrainMaterial.columnLayers/surfaceColour
@@ -394,6 +402,11 @@ function buildChunkMesh(cx, cz) {
         // INFERRED — viewer-only substitution; dec.alpha/waterTop/submerged ride
         // along for any consumer that wants the raw engine semantics.
         if (dec.type === "WATER") { sr = 42; sg = 74; sb = 138; }
+        // Flooded-column bookkeeping for the roads wiring (see floodMask decl).
+        // WATER = water above the bed, WET = flooded column whose
+        // village-flattened top fell at/below the bed (Zone.cpp:2040-2051);
+        // both are flooded ground in the 2019 generator.
+        if (dec.type === "WATER" || dec.type === "WET") floodMask[q] = 1;
       } else {
         const layers = TM.columnLayers(wx, wz, hq).lanes;
         const d = TM.surfaceColour(wx, wz, hq, layers);
@@ -424,7 +437,17 @@ function buildChunkMesh(cx, cz) {
 
     // Re-base Y to the zone's own lowest voxel so the mesh sits near scene y=0 —
     // purely a viewer convenience, does not affect any generation math above.
-    const baseY = minH;
+    // MINUS ONE (2026-12-06 fidelity fix): the provider height is
+    // hAt - baseY - yBase (below), and voxelmesher025.js skips height-0 columns
+    // entirely (early-skip {0,1,20}, voxelmesher025.js:177-178; height 0 =
+    // absent, :116-118). With baseY = minH every column AT the zone's lowest
+    // contour had provider height 0 -> no top face -> holes in the terrain.
+    // Those holes showed through as flat sheets (pre-fix: the unconditional
+    // roads025 band tops; post-gate: the per-bake sea plane at
+    // (T.SEA - baseY + 0.15)) — the "light-cyan slab" over the plain. Rebasing
+    // one voxel lower gives every column height >= 1 and seals the holes; the
+    // water plane moves with baseY and stays 0.15 above sea-bed tops.
+    const baseY = minH - 1;
     // Exact per-voxel column sampler for the provider; beyond the extent it
     // nearest-extends the edge column, which stitches seamlessly with the
     // neighbour buildChunkMesh calls (their edge column IS this value).
@@ -496,7 +519,15 @@ function buildChunkMesh(cx, cz) {
         // placement = matrix + integer shift (engine instance transform, plasma §6 item 6).
         // The mesher emits VOXEL-unit geometry (0..32); the scene-unit scale lives in
         // the transform (never baked), exactly like the engine's per-instance matrix.
-        cm.position.set(ci * SEG * s, (yBase - baseY) * s, cj * SEG * s);
+        // Y = yBase * s, NOT (yBase - baseY) * s (2026-12-06 fidelity fix): the
+        // provider height already subtracts the zone rebase AND the segment bottom
+        // (above), so world y of a column top = pos.y + (hAt - baseY - yBase) * s.
+        // With pos.y = (yBase - baseY) * s that double-subtracts baseY and sinks the
+        // whole slab baseY * s (~48 scene units) below the zone-base convention every
+        // other object uses — feats trees (groundH - baseY), road caps (v.y - baseY),
+        // the sea plane (T.SEA - baseY): terrain rendered as a void with floating
+        // trees, masked only by the roads025 curtain and the stray water planes.
+        cm.position.set(ci * SEG * s, yBase * s, cj * SEG * s);
         cm.scale.setScalar(s);
         mesh.add(cm);
         chunks.push({ mesh: cm, lx: cm.position.x + 16 * s, ly: cm.position.y + 16 * s, lz: cm.position.z + 16 * s });
@@ -508,16 +539,27 @@ function buildChunkMesh(cx, cz) {
     }
     const msMesh = performance.now() - tMesh0;
 
-// WATER SURFACE: the game renders water voxels topping out at sea level; a
-    // transparent plane at SEA across the zone reads the same.
-    const waterGeom = new THREE.PlaneGeometry(SZ * s, SZ * s);
-    const waterMesh = new THREE.Mesh(waterGeom, new THREE.MeshLambertMaterial({
-      color: 0x2a4a8a, transparent: true, opacity: 0.62, depthWrite: false,
-    }));
-    waterMesh.rotation.x = -Math.PI / 2;
-    waterMesh.position.set(SZ * s / 2, (T.SEA - baseY + 0.15) * s, SZ * s / 2);
-    waterMesh.userData.isWater = true;
-    mesh.add(waterMesh);
+    // WATER SURFACE: the game renders water voxels topping out at sea level; a
+    // transparent plane at SEA across the zone reads the same. The engine has no
+    // global plane — water is per-column (air below z<=0 becomes water,
+    // Zone.cpp:1188-1189; "the sea is simply height <= 0", findings §1.3) — so
+    // this stand-in plane belongs ONLY in bakes that actually contain sea
+    // columns (minH <= T.SEA). For a land bake (minH > SEA, e.g. 596 here) the
+    // formula (T.SEA - baseY + 0.15) puts the plane BELOW the slab's own bottom
+    // face (y=0), where it floats in the void and shows from side angles as a
+    // tiled sheet — the blue "plate" over the plain, previously masked by the
+    // roads025 post curtain that hung below every cell (now gated to stamped
+    // road cells). Sea bakes keep the plane exactly 0.15 above their sea beds.
+    if (minH <= T.SEA) {
+      const waterGeom = new THREE.PlaneGeometry(SZ * s, SZ * s);
+      const waterMesh = new THREE.Mesh(waterGeom, new THREE.MeshLambertMaterial({
+        color: 0x2a4a8a, transparent: true, opacity: 0.62, depthWrite: false,
+      }));
+      waterMesh.rotation.x = -Math.PI / 2;
+      waterMesh.position.set(SZ * s / 2, (T.SEA - baseY + 0.15) * s, SZ * s / 2);
+      waterMesh.userData.isWater = true;
+      mesh.add(waterMesh);
+    }
 
     // FEATURE OBJECTS — the REAL landmark trees/rocks (verbatim 2019 LandmarkBuilder
     // profiles: trunk taper + roots + branches + noise-displaced leaf ellipsoids /
@@ -584,19 +626,39 @@ const occ = new Set();
 
     // REAL road posts (roads025.js = FUN_1800fd5b0): one column of posts per
     // 16-cell, grounded on the terrain surface like the features above.
+    // GATE (2026-12-06 fidelity fix): FUN_1800fd5b0 only runs for cells the
+    // road stamp net actually carries (roadnet025.js = FUN_180254500 stamps;
+    // the port's missing gate byte "cell[8]" is exactly the non-road-cell
+    // suppression, roads025.js:123-126 OPEN note). Calling build() for EVERY
+    // cell made each 16-cell emit its unconditional full-cell road-surface
+    // band (roads025.js:155-175), which sits exactly coplanar with the terrain
+    // top over flat low ground and won the depth test as one contiguous
+    // grey-green sheet — the "light-cyan slab" over zone (24,20)'s plain.
+    // Stamped cells only + flooded-column suppression (Zone.cpp:2040-2051
+    // floods place no road) + the +0.02 coplanar lift below (same fix as the
+    // roadnet caps, app.js:635-637).
+    const roadCells = window.RoadNet025 ? window.RoadNet025.cells(ox, oz, ox + SZ, oz + SZ) : [];
+    const roadCellSet = new Set(roadCells.map((rc) => rc.cx + "," + rc.cz));
     const rPositions = [], rColors = [], rNormals = [], rIndices = [];
     let rvc = 0;
     if (window.Roads025) {
       for (let ctz = Math.floor(oz / 16); ctz < Math.floor((oz + SZ) / 16); ctz++) {
         for (let ctx = Math.floor(ox / 16); ctx < Math.floor((ox + SZ) / 16); ctx++) {
+          if (!roadCellSet.has(ctx + "," + ctz)) continue; // no road stamp -> no road emitter
           const posts = window.Roads025.build(ctx, ctz, 0);
           if (!posts.length) continue;
           const gi = Math.min(N - 1, Math.max(0, ctx * 16 + 8 - ox));
           const gj = Math.min(N - 1, Math.max(0, ctz * 16 + 8 - oz));
           const groundZ = H[gj * N + gi] - baseY;
           for (const v of posts) {
+            const vxi = ctx * 16 + v.x - ox, vzi = ctz * 16 + v.z - oz;
+            if (vxi < 0 || vxi >= N || vzi < 0 || vzi >= N) continue;
+            if (floodMask[vzi * N + vxi]) continue;        // flooded column: no road
             const x0 = (ctx * 16 + v.x - ox) * s, z0 = (ctz * 16 + v.z - oz) * s;
-            const y0 = (groundZ + v.y) * s;
+            // +0.02 scene-units (~1/4 voxel): the band would otherwise be exactly
+            // COPLANAR with the terrain column top face and lose the depth test
+            // (same convention as the roadnet paving caps below).
+            const y0 = (groundZ + v.y) * s + 0.02;
             rPositions.push(x0, y0, z0, x0, y0, z0 + s, x0 + s, y0, z0 + s, x0 + s, y0, z0);
             // Up-normals: solid.vert does normalize(normalMatrix*normal); with the
             // attribute absent the generic (0,0,0) makes lighting NaN/black (the
@@ -624,9 +686,15 @@ const occ = new Set();
       const heightAtMesh = (wx, wz) => {
         const gi = Math.min(N - 1, Math.max(0, Math.round((wx - ox) / STEP)));
         const gj = Math.min(N - 1, Math.max(0, Math.round((wz - oz) / STEP)));
+        // Flooded columns read as sea-level (-1): roadnet025.js:601 turns
+        // h < sea into a suppressed column, so no paving cap or prop is stamped
+        // into a flooded channel (2019 flooded branch, Zone.cpp:2040-2051,
+        // places wet ground + water and no road). The flood lives at terrain
+        // height (~600 here), far above T.SEA=500, so the sea stand-in alone
+        // never catches it.
+        if (floodMask[gj * N + gi]) return -1;
         return H[gj * N + gi];
       };
-      const roadCells = RN.cells(ox, oz, ox + SZ, oz + SZ);
       roadCellCount = roadCells.length;
       for (const rc of roadCells) {
         const vox = RN.surface(rc.cx, rc.cz, { heightAt: heightAtMesh, sea: T.SEA });
