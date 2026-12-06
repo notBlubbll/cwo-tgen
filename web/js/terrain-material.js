@@ -378,82 +378,291 @@
     return n !== undefined ? n : ("unknown(" + (t | 0) + ")");
   }
 
-  // ---- columnLayers (FUN_18036d260 kernel + FUN_18036d650 slot) ------------
-  // Window = probe ±16 voxels, tiles of 16. Weight w = (ovx*ovz / 256)^2.
-  // A full 16×16 tile inside the window has area 256 → w = 1.
-  // DAT_1804fe4e4 = 2^-32, DAT_180501d28 = 1/256, DAT_1804fede4 = 2^32: the
-  // fixed-point product in the decompile reduces to this voxel formula. EXACT.
+  // ---- columnLayers (REAL per-cell property-layer chain) ----------------------
+  // Replaces the 2026-12-05 sand-share stand-in (p5 = water/beach share, p6 = 1-p5,
+  // rest 0) with the decoded 0.2.5 placer pipeline. Provenance (read FIRST:
+  // .opencode-findings\cwo-placer-layer-blend-2026-12-06.md, §7.1/§7.2/§A.4/§A.5):
   //
-  // Caller (FUN_1804d3ab0.condensed.c:849-864) stores the aggregate into the
-  // six World layers FUN_1800e05e0 then passes as p5..p10. Stack of that
-  // caller: &local_280 is the out-pointer, the 16-byte write is at +0xc, so
-  //   fStack_270 = SIMD lane 1, fStack_26c = lane 2, fStack_268 = lane 3,
-  //   fStack_264 = the separate +0x1c bit6 fraction.
-  // SIMD lane order (FUN_18036d260.condensed.c:160-185), after the shuffles:
-  //   lane 0  Σ w·ushort(+0)          RAW, not /255. NOT stored into a layer
-  //           (lands on cStack_274, which the four stores skip).
-  //   lane 1  Σ w·byte(+6)/255        → World+0xf8  = p5
-  //   lane 2  Σ w·byte(+7)/255        → World+0x110 = p6
-  //   lane 3  fraction of +0x14 bit 7 → World+0x128 = p7
-  //   +0x1c   fraction of +0x14 bit 6 → World+0x140 = p8
-  //   World+0x158 = 0                 → p9   EXACT hard-wire (:859-861)
-  //   FUN_18036d650 byte(+0x0c) raw   → World+0x170 = p10  (NOT /255)
+  //   Record byte map (findings §6.2, EXACT; D260:157-203 + D650:149-163):
+  //     p5  = Σ w·lo16(rec+0x06)      / 255 / Σw     (LEVEL′ low byte,placer-blended)
+  //     p6  = Σ w·hi16(rec+0x06)      / 255 / Σw     (LEVEL′ high byte — typically
+  //                                                   0..3/255, NOT 1-p5; §8 table)
+  //     p7  = Σ w·[rec+0x14 bit7]     / Σw           (seeded chB-low-byte approx;
+  //     p8  = Σ w·[rec+0x14 bit6]     / Σw            exact needs Phase-7 merge)
+  //     p9  ≡ 0                       (D3AB:871-873 literal zero store — EXACT)
+  //     p10 = Σ w·rec+0x0c            / Σw           (RAW, no /255 — D650:149-152)
+  //     snowFrac = p8 (same bit6 signal; §8 table "derive snowFrac = p8")
   //
-  // Case (b), not (a). The 6×6 window is a straight copy of the sector's
-  // 0x18 tile records (FUN_1804d3ab0.condensed.c:455-462), which FUN_180114f70
-  // seeds. Before Phase D the POI placer's per-cell blend
-  // (FUN_18022f2d0.condensed.c:441-468) rewrites ushort +0 (LEVEL), bytes
-  // +0x0c/+0x0d, and +0x14 bits 6/7. tileRec does not have those writes.
-  // Reading 114f70's own bytes at the aggregate offsets is not the colour
-  // input: +6/+7 are the top of the warp u64 (0 for any coord < 2^18) and
-  // +0x0c is the low byte of the height f32. p5=p6=0 makes earth stage D
-  // replace the palette with sand; a height-mantissa p10 (~0..255) makes
-  // materialDecision take type 6 everywhere p10>0.05. Both rejected.
+  //   Formula chain per tile (findings §A.5 recipe, all constants DLL-read this
+  //   session — table below):
+  //     1. ctx = 3×3 tileRec neighbourhood (FUN_1802012e0: nine FUN_180114f70
+  //        records, slots at ctx+8+32k, trailing 8 B/slot zero — the sampler's
+  //        +0x18/+0x1c reads are the zero pad → dead gates, §3 writes 4/5).
+  //     2. detail sampler FUN_1802390b0 (re\tgen-decompile\fn\FUN_1802390b0.c,
+  //        read in full; findings §2): warped probe (FUN_180201fe0 — decompile
+  //        re\decomp\FUN_180201fe0.condensed.c:19-23,79-80,137-139, read in full:
+  //        qA = (qa-cx·64) + 16·noise70(qa·0.0625+70843, qb·0.0625+68984),
+  //        qB = (qb-cz·64) + 16·noise70(qa·0.0625+48083, qb·0.0625+666444)),
+  //        9-slot coverage² kernel w = (ovX·ovY/4096)² over 64-unit bands,
+  //        LEVELf = avgH + 100·(clamp01(feat/sumW)³ − clamp01(feat/sumW)),
+  //        degenerate sumW ≤ 0 → LEVEL=10, chA=chB=0 (DAT_1804fe550).
+  //     3. blend writes (findings §3, CT:443-462; carry ← prev avgB, init 0.5):
+  //        LEVEL′ = (LEVELf < 65535) ? trunc(carry + max(0,LEVELf)) : 0xFFFF
+  //        b0c    = (avgA ≤ 1) ? trunc(carry + 255·max(0,avgA)) : 0xFF   (rec+0x0c)
+  //        b0d    = (avgB ≤ 1) ? trunc(carry + 255·max(0,avgB)) : 0xFF   (rec+0x0d)
+  //     4. river sampler FUN_1802394a0 (re\decomp\FUN_1802394a0.condensed.c, read
+  //        in full this session) + LEVEL modifier consumer (CT:763-880):
+  //        r = 2·clamp01(feat/tot)³ + classMix/tot, classMix {0x06→1, 0x13→0.65,
+  //        0x01→0.1} (findings §A.2.4 — EXACT); coords = mod-3-snapped hashes of
+  //        (qa,qb) with salts 0x62e63861 / 0xdf52d03e (CT:764-769); if r > 0:
+  //        LEVEL′ = trunc(LEVEL′ + r·70·((1−t)·g + t)),  t = max(0,trunc(4(r−1.75))),
+  //        g = noise70(qaR·0.3+823, qbR·0.3+90084)·0.5+0.5  (CT:775-778,876-880).
+  //     5. window aggregate per §7.1 over the SAME ±16-voxel kernel as before
+  //        (w = (ovx·ovz/256)², normalised by Σw — D260:157-159 EXACT tag kept).
   //
-  // INFERRED per-tile channels, from the base evaluation, so the verified
-  // gates see a sand/lowland share in p5 and a complementary land weight
-  // in p6. Not the placer's bytes.
-  //   sand    water class (k==0xd or 0xf..0x13) → 1
-  //           else clamp((600-h)/100, 0, 1)
-  //           600 and 100 are earth stage C's own beach band (this file,
-  //           stage C). A land tile sits at h>=525, so this fraction is
-  //           <=0.75 and the beach mask (strict 0.75<p5) does not fire on
-  //           land from height alone; water class does.
-  //   p5      Σ w·sand / Σw
-  //   p6      1-p5. The real byte +7 is not in tileRec. Complementary so
-  //           inland min(1-p5, p6) stays above stage D's 0.3 gate.
-  //   p7      0   OPEN. Real value is the +0x14 bit7 fraction the placer
-  //           sets from FUN_1802390b0's feature weight. No tileRec field.
-  //   p8      0   OPEN. Same, bit6. Colour-only (earth stage F).
-  //   p9      0   EXACT (World+0x158 hard-wire).
-  //   p10     0   INFERRED open-terrain. Real value is the raw +0x0c byte
-  //           (placer blend, 0..255, compared to 0/0.05/10/20). Open ground
-  //           has no corridor tag; feeding the height mantissa would force
-  //           type 6. snowFrac is the same missing bit6, returned 0.
+  //   Constants (direct .rdata reads this session, PE-walk; anchors re-matched):
+  //     0.0625 DAT_180512ef8 · 70843/68984 DAT_180512f08/f00 · 48083/666444
+  //     DAT_180512f10/f18 · 16.0 DAT_1804fcad8 · 1/4096 DAT_180512f40 · 64.0
+  //     DAT_180512608 · 0.0 floor DAT_180501ef0 · −1.75 DAT_180513298 · 4.0
+  //     DAT_1804fe5dc · 70.0 f32 DAT_1804fe778 · 0.3/90084/823 DAT_1805132a0/a8/b0
+  //     · 0.65 DAT_1804feeb8 · 0.1 DAT_1804fe518 · (0.0, 8388607.0) DAT_1804fb530
+  //     · 10.0 DAT_1804fe550 · 100.0 DAT_1804fe704 · 3.0 DAT_1804fbfc8 · 65535.0
+  //     DAT_180502364 · 255.0 DAT_1804fef74 · 0.5 DAT_1804fb6e8 · _DAT_180513380
+  //     = [128.0, 64.0] (f64 pair — pins colCoverMid band [0,64]; the spec §2.3's
+  //     "min(qA+32,128)" for the mid band is a transcription error, DLL says 64).
+  //
+  //   Viewer instantiation (each tagged; the binary's area/block geometry is the
+  //   remaining OPEN part — poiplacer-spec UNRESOLVED #2, findings §6.4/§9):
+  //   (a) INFERRED: tile = record/cell. The 16-voxel viewer tile stands in for one
+  //       placer record (findings §6.2 builds the byte map on this reading; §6.4
+  //       window-copy alignment is one trace away but shift-invariant per §6.4).
+  //   (b) INFERRED: ctx = the tile's OWN 3×3 neighbourhood. The binary pins ctx per
+  //       64×64-tile area at (px,pz) (FUN_1802012e0 called once per area); the
+  //       viewer has no area grid, so each tile samples its own neighbourhood
+  //       (spatially coherent material; matches the §A.5 recipe's "per tile"
+  //       framing). qa = tx·64, qb = tz·64, cell (0,0) → datum = (0,0) exactly as
+  //       the binary's (qa − cx·64, qb − cz·64) with (cx,cz) = (tx,tz).
+  //   (c) INFERRED: carry = window-local chain. Binary §5: one chain over the whole
+  //       64×64 area, init 0.5, order outer-i(=tx) asc × inner-j(=tz) asc, no
+  //       reset. The viewer replays the chain over the current window's tiles only
+  //       (the true prefix can reach up to 4096 cells back — block mapping OPEN).
+  //       Consequence: a tile's LEVEL′/b0c can differ between two columns whose
+  //       windows overlap (self-consistent per column; cached per column as before).
+  //   (d) INFERRED + reachable-set loss: with datum (0,0) and |warp| ≤ 16·max|noise70|
+  //       the probe box ⊂ [−48,48]² never reaches band [64,128] → the dx=+1 / dz=+1
+  //       record row/column never contributes. The binary's datum sweeps [0,64)²
+  //       across the area; the per-tile projection loses that sweep (tagged, not
+  //       fixable without the area mapping).
+  //   (e) INFERRED (approx): p7/p8 from the SEEDED chB low byte (record +0x14 =
+  //       cB's byte 0). The placer never writes +0x14 (§3 writes 4/5 are dead
+  //       gates), but Phase 7 kind-stamps (1..11, clearing bits 6/7) would; exact
+  //       p7/p8 = merge the standalone Phase-7 lottery port + the river kind-9
+  //       gate (§7.3(c), §A.2.5B, §A.5 item 4). Until then these over-count.
+  //   (f) EXACT: all formulas/constants above; p9 ≡ 0; the ±16 window kernel.
+  //   (g) OPEN (named, NOT implemented — none is a p5..p10 input):
+  //       - river cell-set: findings §A.2.1 claims 6 cells (slots {0,1,3,4,6,7},
+  //         inner ∈ {−1,0}); the line-level trace of the SAME file
+  //         (FUN_1802394a0.condensed.c:85,153,445-446) shows the do-while body
+  //         runs 3× per row (lVar16 ∈ {−1,0,1}, class col lVar10 ∈ {0,1,2} →
+  //         byte 16+96·row+32·col = slot 3·row+col) → ALL 9 slots, each with its
+  //         natural 64-band. Implemented as 9; if a re-trace confirms 6, dropping
+  //         dz===+1 is a one-line change.
+  //       - river LEVEL amplitude: findings §A.2.5A/§A.5 write the modifier as
+  //         delta·((1−t)g+t) with delta = 4(r−1.75); both decompile copies show
+  //         the amplitude register is r·70.0 instead (WC:974/1127 fVar142,
+  //         CT:778/877 fVar153; DAT_1804fe778 = 70.0 DLL-read). Implemented as
+  //         r·70 (decompile wins; the findings' t = max(0,·) reading kept per §A.4).
+  //       - the task shorthand "waterway override min(10,100·fVar72)" is the
+  //         +0x12 write in the r<1 cluster-counter path (WC:1238-1245:
+  //         rec+0x12 := min(10, trunc(r·100)), gated by cluster dist ≤ 0.7225
+  //         DAT_1805132bc) — it lands on +0x12 (grass/relax side, FUN_1804cce90/
+  //         FUN_1801b3ae0), NOT +0x06, and no layer kernel reads it. Skipped
+  //         (cluster path OPEN-deep per §A.2.5A).
+  //       - p10 raw scale (0..255) vs materialDecision's band thresholds (0.05/20):
+  //         the §7.3(a)/§A.4 predictive tension — real p10 ≈ carry+255·avgA
+  //         (avgA ∈ [0.25,0.75] default channels → p10 ≈ 64..192) sits ABOVE the
+  //         band everywhere → decider returns type 6 (rock) overwhelmingly. The
+  //         findings shift this onto §6.4 window alignment / decider-threshold
+  //         semantics (no longer explainable by channel fidelity, §A.4). Left
+  //         UNRESOLVED on purpose — do not "fix" by rescaling.
+  //       - §6.4 window-copy alignment; poiplacer UNRESOLVED #2 (qa/qb axis
+  //         assignment — the cover()↔slot pairing below follows the decompiles:
+  //         detail sampler qB↔dx / qA↔dz (axis swap, UNCERTAIN-high-conf carried),
+  //         river X↔dx / Y↔dz (line-level, no swap)); §9.1 SIMD operand-order
+  //         spot-checks (cosmetic); FUN_180239f70 threshold (Phase-7 side only).
+  //
   // `height` is accepted so the viewer can pass the column height; the
-  // aggregate does not read it (colour functions receive it separately).
-  const LAYER_CACHE = new Map();
-  function isWaterK(k) { return k === 0xd || (k >= 0xf && k <= 0x13); }
-  function sandShareOf(r) {
-    if (isWaterK(r.k)) return 1;
-    const t = (600 - r.h) / HUNDRED; // earth stage C beach band
-    if (t <= 0) return 0;
-    return t >= 1 ? 1 : t;
+  // aggregate does not read it (colour functions receive it separately — §8).
+  const _GF32 = new Float32Array(1);
+  const _GU8 = new Uint8Array(_GF32.buffer);
+  function f32Byte(v, i) { _GF32[0] = v; return _GU8[i]; }
+
+  const RIVER_SCALE = 0.0625;        // DAT_180512ef8 — warp coord scale
+  const WARP_A_X = 70843.0, WARP_A_Y = 68984.0;   // DAT_180512f08/f00
+  const WARP_B_X = 48083.0, WARP_B_Y = 666444.0;  // DAT_180512f10/f18
+  const WARP_AMP = 16.0;             // DAT_1804fcad8 — displacement = 16·noise70
+  const SLOT_K = 1 / 4096;           // DAT_180512f40 — coverage² kernel scale
+  const BAND = 64.0;                 // DAT_180512608 — band stride
+  const LEVEL_DEGEN = 10.0;          // DAT_1804fe550 — sampler degenerate LEVEL
+  const LEVEL_SAT = 65535.0;         // DAT_180502364 — LEVEL saturation guard
+  const EROSION = 100.0;             // DAT_1804fe704 — 100·(m³−m) term
+  const CARVE_OFF = -1.75;           // DAT_180513298
+  const CARVE_AMP = 4.0;             // DAT_1804fe5dc
+  const RIVER_LV_SCALE = 70.0;       // DAT_1804fe778 — LEVEL modifier amplitude
+  const GATE_SCALE = 0.3;            // DAT_1805132a0
+  const GATE_OX = 823.0;             // DAT_1805132b0
+  const GATE_OZ = 90084.0;           // DAT_1805132a8
+  const MIX_SALT_A = 0x62e63861;     // CT:764
+  const MIX_SALT_B = 0xdf52d03e;     // CT:767 (−0x20ad2fc2 as u32)
+
+  // Overlap of the ±32 probe box with the 64-unit band of slot-offset d.
+  // cover(q,d) = max(0, min(q+32, 64(d+1)) − max(q−32, 64d)).
+  // Detail sampler: rowCover(dx;qB) :199-231 (floor DAT_180501ef0 = 0.0),
+  // colCover(dz;qA) :117-175 (bands [−64,0]/[0,64]/[64,128] — the [128,64]
+  // vector at _DAT_180513380 DLL-read). River: :405-423 (same form, floor
+  // _DAT_1804fbe40 = 0.0). EXACT on the reads; the qA/qb↔dx/dz pairing below
+  // carries poiplacer UNRESOLVED #2.
+  function cover(q, d) {
+    return Math.max(0, Math.min(q + 32, BAND * (d + 1)) - Math.max(q - 32, BAND * d));
   }
+
+  // FUN_180201fe0 — the detail sampler's 2-call warp wrapper. Returns [qA, qB]
+  // (decompile :19-23,79-80,137-139; the f32 cast on 70·S is dropped — negligible).
+  function warpProbe(qa, qb, cx, cz) {
+    const nA = N(qa * RIVER_SCALE + WARP_A_X, qb * RIVER_SCALE + WARP_A_Y);
+    const nB = N(qa * RIVER_SCALE + WARP_B_X, qb * RIVER_SCALE + WARP_B_Y);
+    return [(qa - cx * 64) + WARP_AMP * nA, (qb - cz * 64) + WARP_AMP * nB];
+  }
+
+  // FUN_1802390b0 — 9-slot coverage² interpolator over the ctx records.
+  // recs[(dx+1)*3+(dz+1)] = tileRec(cx+dx, cz+dz). Slot (dx,dz) weight uses
+  // cover(qB,dx)·cover(qA,dz) (axis-swap pairing per spec §2.3, UNCERTAIN#2).
+  // Returns { height: avgH + 100(m³−m), chA: avgA, chB: avgB } (S9:361-405);
+  // degenerate → { height: 10, chA: 0, chB: 0 }.
+  function detailSample(recs, qA, qB) {
+    let sumW = 0, featW = 0, h1 = 0, h2 = 0, h3 = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      const rc = cover(qB, dx);
+      if (rc <= 0) continue;
+      for (let dz = -1; dz <= 1; dz++) {
+        const cc = cover(qA, dz);
+        if (cc <= 0) continue;
+        const wRaw = rc * cc * SLOT_K;
+        const w = wRaw * wRaw;
+        const r = recs[(dx + 1) * 3 + (dz + 1)];
+        if (r.k === 0x0e) featW += w;
+        h1 += w * r.h; h2 += w * r.cA; h3 += w * r.cB; sumW += w;
+      }
+    }
+    if (sumW <= 0) return { height: LEVEL_DEGEN, chA: 0, chB: 0 };
+    const avgH = h1 / sumW, avgA = h2 / sumW, avgB = h3 / sumW;
+    const m = clamp01(featW / sumW);
+    return { height: avgH + EROSION * (m * m * m - m), chA: avgA, chB: avgB };
+  }
+
+  // FUN_1802394a0 — river sampler. 9 cells (see header note (g): findings §A.2.1
+  // claims 6; the line-level trace of the do-while says 3 inner iterations × 3
+  // rows → all 9 slots, X↔dx / Y↔dz pairing, :405-428). Returns
+  // 2·clamp01(feat/tot)³ + acc1/tot, or 0 when tot ≤ 0 (:447-457).
+  function riverScore(recs, qa, qb, cx, cz) {
+    const px = (qa - cx * 64) + WARP_AMP * N(qa * RIVER_SCALE + WARP_A_X, qb * RIVER_SCALE + WARP_A_Y);
+    const py = (qb - cz * 64) + WARP_AMP * N(qa * RIVER_SCALE + WARP_B_X, qb * RIVER_SCALE + WARP_B_Y);
+    let acc1 = 0, feat = 0, tot = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      const ovX = cover(px, dx);
+      if (ovX <= 0) continue;
+      for (let dz = -1; dz <= 1; dz++) {
+        const ovY = cover(py, dz);
+        if (ovY <= 0) continue;
+        const wRaw = ovX * ovY * SLOT_K;
+        const w = wRaw * wRaw;
+        const k = recs[(dx + 1) * 3 + (dz + 1)].k;
+        if (k === 0x06) acc1 += w;                 // raised-hill class → 1·w
+        else if (k === 0x13) acc1 += 0.65 * w;     // lake/shore → 0.65·w (DAT_1804feeb8)
+        else if (k === 0x01) acc1 += 0.1 * w;      // shore family → 0.1·w (DAT_1804fe518)
+        if (k === 0x0e) feat += w;                 // feature marker → featAcc
+        tot += w;
+      }
+    }
+    if (tot <= 0) return 0;
+    const m = clamp01(feat / tot);
+    return 2 * m * m * m + acc1 / tot;
+  }
+
+  // River-consumer coords (CT:764-769): mod-3-snapped mix3 hashes of (qa,qb).
+  // Negative tile indices would deviate from u32-wrap semantics here (INFERRED
+  // edge; viewer samples positive coords).
+  function riverCoords(qa, qb) {
+    const mix3 = global.TGen.mix3;
+    const s1 = (Math.imul(qa, 0x165667b1) + MIX_SALT_A + Math.imul(qb, 0x27d4eb2f)) >>> 0;
+    const s2 = (Math.imul(qb, 0x27d4eb2f) + Math.imul(qa, 0x165667b1) + MIX_SALT_B) >>> 0;
+    const snap3 = (v) => Math.floor(v / 3) * 3;
+    return [snap3(mix3(s1) % 3 + qa), snap3(mix3(s2) % 3 + qb)];
+  }
+
+  // One placer-blend cell (findings §3 + §A.2.5A). Returns the post-blend record
+  // bytes the layer kernels read: { level (u16 @+0x06), b0c (+0x0c), b0d (+0x0d),
+  // carry (← avgB for the next cell) }. b0d is computed for completeness — no
+  // layer kernel reads +0x0d (§6.2; it belongs to the histogram side, FUN_18011a360).
+  function blendTile(tx, tz, carry) {
+    const tileRec = global.TGen.tileRec;
+    const recs = new Array(9);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        recs[(dx + 1) * 3 + (dz + 1)] = tileRec(tx + dx, tz + dz);
+      }
+    }
+    // Tile = area base, cell (0,0) (header (b)): qa = tx·64, qb = tz·64 → datum 0.
+    const qa = tx * 64, qb = tz * 64;
+    const w = warpProbe(qa, qb, tx, tz);
+    const s = detailSample(recs, w[0], w[1]);
+    // §3 blend writes (CT:443-462). carry: prev cell's avgB, init 0.5.
+    const levelF = s.height;   // = avgH + 100·(m³−m)
+    let level = levelF < LEVEL_SAT ? Math.trunc(carry + Math.max(0, levelF)) : 0xffff;
+    const b0c = s.chA <= 1 ? Math.trunc(carry + DIV255 * Math.max(0, s.chA)) : 0xff;
+    const b0d = s.chB <= 1 ? Math.trunc(carry + DIV255 * Math.max(0, s.chB)) : 0xff;
+    let nextCarry = s.chB;
+    // River LEVEL modifier (CT:763-880) — after the blend writes, composes
+    // additively on +0x06 (§A.2.5A interplay note). Amplitude r·70 per decompile
+    // (header (g)); the (ushort)(int) store wraps u16.
+    const rc = riverCoords(qa, qb);
+    const r = riverScore(recs, rc[0], rc[1], tx, tz);
+    if (r > 0) {
+      const delta = (r + CARVE_OFF) * CARVE_AMP;          // 4·(r−1.75)
+      const t = Math.max(0, Math.trunc(delta));           // CT:777/876 (§A.4 reading)
+      const g = N(rc[0] * GATE_SCALE + GATE_OX, rc[1] * GATE_SCALE + GATE_OZ) * HALF + HALF;
+      level = (Math.trunc(level + r * RIVER_LV_SCALE * ((1 - t) * g + t))) & 0xffff;
+    }
+    return { level: level, b0c: b0c, b0d: b0d, carry: nextCarry };
+  }
+
+  const LAYER_CACHE = new Map();
   function columnLayers(wx, wz, height) {
     const tileRec = global.TGen.tileRec;
     if (typeof tileRec !== "function") {
       throw new Error("TerrainMaterial.columnLayers requires window.TGen.tileRec.");
     }
     wx = +wx; wz = +wz;
-    void height; // column height is a colour input, not an aggregate input
+    void height; // column height is a colour input, not an aggregate input (§8)
     const key = (wx | 0) + "," + (wz | 0);
     const hit = LAYER_CACHE.get(key);
     if (hit) return hit;
     const x0 = wx - 16, x1 = wx + 16, z0 = wz - 16, z1 = wz + 16;
     const tx0 = Math.floor(x0 / 16), tx1 = Math.floor((x1 - 1e-9) / 16);
     const tz0 = Math.floor(z0 / 16), tz1 = Math.floor((z1 - 1e-9) / 16);
-    let wsum = 0, sand = 0;
+    // Pass 1 — per-tile placer blend with a window-local carry chain (header (c)):
+    // binary order outer-i(=tx) asc × inner-j(=tz) asc, no reset (§5).
+    const blended = new Map();
+    let carry = HALF;   // DAT_1804fb6e8, init 0.5 (§3/§5)
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let tz = tz0; tz <= tz1; tz++) {
+        const b = blendTile(tx, tz, carry);
+        blended.set(tx + "," + tz, b);
+        carry = b.carry;
+      }
+    }
+    // Pass 2 — window aggregate (§7.1) over the SAME ±16-voxel kernel.
+    let wsum = 0, s5 = 0, s6 = 0, s7 = 0, s8 = 0, s10 = 0;
     for (let tz = tz0; tz <= tz1; tz++) {
       for (let tx = tx0; tx <= tx1; tx++) {
         const ovx = Math.min(tx * 16 + 16, x1) - Math.max(tx * 16, x0);
@@ -462,15 +671,29 @@
         const area = ovx * ovz;
         const u = area * INV256;
         const w = u * u;
-        sand += w * sandShareOf(tileRec(tx, tz));
+        const b = blended.get(tx + "," + tz);
+        // record +0x14 = channelB's low byte (tileRec.cB byte 0) — seeded approx
+        // for p7/p8 (header (e); Phase-7 kind stamps pending).
+        const b14 = f32Byte(tileRec(tx, tz).cB, 0);
+        s5 += w * (b.level & 0xff) / DIV255;
+        s6 += w * ((b.level >> 8) & 0xff) / DIV255;
+        s7 += w * ((b14 & 0x80) ? 1 : 0);
+        s8 += w * ((b14 & 0x40) ? 1 : 0);
+        s10 += w * b.b0c;
         wsum += w;
       }
     }
-    const p5 = wsum > 0 ? sand / wsum : 0;
-    // p6 = 1-p5 (INFERRED complementary). p7/p8 OPEN 0. p9 EXACT 0.
-    // p10 INFERRED 0 — see header. snowFrac OPEN 0 (same missing bit6).
-    const lanes = [p5, 1 - p5, 0, 0, 0, 0];
-    const out = { lanes: lanes, snowFrac: 0, weight: wsum, inferred: true };
+    const p5 = wsum > 0 ? s5 / wsum : 0;
+    const p6 = wsum > 0 ? s6 / wsum : 0;
+    const p7 = wsum > 0 ? s7 / wsum : 0;
+    const p8 = wsum > 0 ? s8 / wsum : 0;
+    const p10 = wsum > 0 ? s10 / wsum : 0;
+    // lanes = [p5, p6, p7, p8, p9, p10]; p9 ≡ 0 EXACT (D3AB:871-873).
+    // inferred = false: p5/p6/p10 are the real formula chain (EXACT per findings
+    // §7.1/§A.5 + DLL-read constants); the residual structural items are the
+    // INFERRED/OPEN tags (a)-(g) above, and p7/p8 are the seeded approximation.
+    const lanes = [p5, p6, p7, p8, 0, p10];
+    const out = { lanes: lanes, snowFrac: p8, weight: wsum, inferred: false };
     if (LAYER_CACHE.size > 8192) LAYER_CACHE.clear();
     LAYER_CACHE.set(key, out);
     return out;
@@ -514,9 +737,7 @@
   const GRASS_CLS_PROXY = 4;       // INFERRED: stands in for record byte +0x12 (OPEN §8.1/§9#1)
   const P6_PROXY = 0x3f;           // INFERRED: stands in for record byte +0x13 match (OPEN §8.1)
   const GRASS_H_OFFSET_OPEN = 0.0; // INFERRED: stands in for d3ab0 local_194 (OPEN §8.2)
-  const _GF32 = new Float32Array(1);
-  const _GU8 = new Uint8Array(_GF32.buffer);
-  function f32Byte(v, i) { _GF32[0] = v; return _GU8[i]; }
+  // f32Byte helper lives above columnLayers (shared).
 
   const GATE_CACHE = new Map();
   // Returns { share, pop }: share = S (cached per wx,wz — the window depends only
