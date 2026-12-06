@@ -37,11 +37,15 @@
       vColor = color * 2.0;
       vNormal = n;
       vWorld = world.xyz;
-      vec3 lightDir = normalize(vec3(0.0, 0.62, 0.78)); // noon stand-in; real dir is phase-driven (§6)
+      // Traced (cwo-lighting-ubo-post-2026-12-05): base dir =
+      // normalize(cos 2πφ, 0.2·sin 2πφ, −sin 2πφ) — |y/z| = 0.2, the sun's arc is
+      // nearly vertical (the port-guess (0,0.62,0.78) was 4× too steep). Rendered
+      // y-up; the sun's elevation drives fog_distance in the fragment stage.
+      vec3 lightDir = normalize(vec3(0.0, 0.9806, 0.1961));
       float ndotl = max(0.0, dot(n, lightDir));
       vec3 viewDir = normalize(cameraPosition - world.xyz);
       vec3 halfDir = normalize(lightDir + viewDir);
-      vec3 lightColor = vec3(1.0, 0.86, 0.62);
+      vec3 lightColor = vec3(0.8, 0.8, 0.3);     // traced: k·(.1,.1,.3,0)+(.7,.7,0,1) at noon (§2)
       vSun = lightColor * ndotl
            + lightColor * (0.5 * pow(max(dot(n, halfDir), 0.0), 10.0));
     }
@@ -53,12 +57,16 @@
     varying vec3 vWorld;
     varying vec3 vNormal;
 
-    // PORT GUESS palette from the verified .rdata endpoints (§6).
-    const vec3 AMBIENT  = vec3(0.34, 0.30, 0.26);
-    const vec3 LIGHTDIR = vec3(0.0, 0.62, 0.78);
+    // Traced values (cwo-lighting-ubo-post-2026-12-05): sun/key colour
+    // k·(.1,.1,.3,0)+(.7,.7,0,1) = (0.8,0.8,0.3) at noon; ambient slots (0.7,0.8,0.5)
+    // [identity INFERRED]; fog_distance = 1000·(1−|sunDir.z|)+200 → 200 at noon
+    // (sun near overhead), 1200 at horizon. Fog/sky colours stay OPEN — the
+    // producer region does not write them (findings §6).
+    const vec3 LIGHTDIR = vec3(0.0, 0.9806, 0.1961);
+    const vec3 AMBIENT  = vec3(0.7, 0.8, 0.5);
     const vec3 FOG      = vec3(0.62, 0.66, 0.72);
     const vec3 SKY      = vec3(0.45, 0.62, 0.85);
-    const float FOG_DISTANCE = 1400.0;   // distance-like immediates 1024/2048 (§6); field OPEN
+    const float FOG_DISTANCE = 200.0;        // traced: 1000·(1−|sunDir.z|)+200 at noon
     const float FOG_STRENGTH = 0.55;
     const float WHITE = 0.0;
 
