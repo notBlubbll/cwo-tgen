@@ -24,6 +24,8 @@
   let wireframeMode = false, autoRotate = false, showGrid = true, showStructures = true;
   let mapMode = false;      // MAP view active: the 3D scene is frozen, not disposed
   let mapRT = null;         // MapRender025 build of the current zone (live 3D journal render)
+  let postchain = null;     // traced 0.2.5 post chain (js/postchain025.js); null if module absent
+  let postOn = true;        // POST toggle: off -> full chain (encode+TAA+bloom+tonemap+sRGB present)
   let lightingMode = "studio";
   // View extent in WORLD units. 64 = one 16x16-voxel structure cell; the game's real
   // ZONE is 64 cells x 16 voxels = 1024 units (STRUCTURES_ENGINE.md ss1), so 1024
@@ -55,6 +57,16 @@ const BIOME_COLORS = [
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
 
+    // Traced post chain: scene→HDR RT → /2 encode → TAA → bloom @¼-res → blur
+    // H/V → compose+shoulder tonemap → present(sRGB). Created once with the
+    // renderer — nothing in this viewer disposes/recreates the renderer (a VIEW_SIZE
+    // change only rebuilds chunk meshes), so a single attach covers every path.
+    if (window.PostChain025) {
+      postchain = window.PostChain025.attach(renderer, scene, camera);
+    } else {
+      console.warn("[post] PostChain025 missing — direct rendering only");
+    }
+
     ambientLight = new THREE.AmbientLight(0xffffff, 0.58);
     scene.add(ambientLight);
     sunLight = new THREE.DirectionalLight(0xfff1d8, 0.85);
@@ -83,8 +95,36 @@ function onResize() {
     renderer.setSize(w, h, false);
     camera.aspect = w / Math.max(1, h);
     camera.updateProjectionMatrix();
+    if (postchain) { // post RTs track the DRAWING BUFFER size (pixel-ratio aware)
+      const dbs = new THREE.Vector2();
+      renderer.getDrawingBufferSize(dbs);
+      postchain.resize(dbs.x, dbs.y);
+    }
     if (mapMode) drawMapView(); // the map tracks the panel, not a fixed canvas
   }
+
+  // Single 3D render entry point: traced chain when enabled, direct otherwise.
+  // MAP mode keeps its own path in tick() and is untouched here.
+  function renderFrame() {
+    if (postOn && postchain) postchain.render();
+    else renderer.render(scene, camera);
+  }
+
+  // ── Post-chain frame-time probe (OPT-IN) ────────────────────────────────
+  // Set window.__postProbe.enabled = true to measure. Wall ms per render call,
+  // with gl.finish() so GPU work lands inside the measurement (serializes the
+  // pipeline — that's why it is off by default). Buckets 60-frame averages per
+  // mode into __postProbe.results["post-on"|"post-off"].
+  const __postProbe = { enabled: false, _sum: 0, _n: 0, results: {} };
+  function __postProbeMark(ms, mode) {
+    __postProbe._sum += ms; __postProbe._n++;
+    if (__postProbe._n >= 60) {
+      const avg = __postProbe._sum / __postProbe._n;
+      (__postProbe.results[mode] = __postProbe.results[mode] || []).push(+avg.toFixed(3));
+      __postProbe._sum = 0; __postProbe._n = 0;
+    }
+  }
+  window.__postProbe = __postProbe;
 
   function tick() {
     requestAnimationFrame(tick);
@@ -102,7 +142,15 @@ function onResize() {
     camera.lookAt(orbit.target);
     if (mapMode) { if (mapRT) renderer.render(mapRT.scene, mapRT.camera); return; } // MAP owns the panel
     if (terrainGates.length) updateTerrainGates(); // per-frame draw.comp-style gate chain (plasma:351-367)
-    renderer.render(scene, camera);
+    if (__postProbe.enabled) {
+      const gl = renderer.getContext();
+      const t0 = performance.now();
+      renderFrame();
+      gl.finish(); // serialize GPU work into the wall-time measurement
+      __postProbeMark(performance.now() - t0, postOn ? "post-on" : "post-off");
+    } else {
+      renderFrame();
+    }
   }
 
   function setupInput(canvas) {
@@ -1405,8 +1453,21 @@ document.getElementById("btn-size").addEventListener("click", () => {
       setLighting(next);
       lightBtn.textContent = "LIGHT: " + next.toUpperCase();
     });
+    const postBtn = document.getElementById("btn-post");
+    if (postBtn) {
+      postBtn.classList.toggle("active", postOn && !!postchain);
+      postBtn.addEventListener("click", () => {
+        if (!postchain) return; // module absent: nothing to toggle
+        postOn = !postOn;
+        postBtn.classList.toggle("active", postOn);
+        postBtn.textContent = "POST" + (postOn ? "" : ": OFF");
+      });
+    }
     document.getElementById("btn-shot").addEventListener("click", () => {
-      renderer.render(scene, camera);
+      // Capture through the SAME path as the live view (chain on => chain shot),
+      // except in MAP mode where the journal render owns the canvas.
+      if (mapMode && mapRT) renderer.render(mapRT.scene, mapRT.camera);
+      else renderFrame();
       const a = document.createElement("a");
       a.download = `cwo-terrain-${chunkX}-${chunkZ}.png`;
       a.href = renderer.domElement.toDataURL("image/png");
@@ -1472,6 +1533,7 @@ bindToolbar();
     get renderer() { return renderer; },
     get camera() { return camera; },
     get modelRoot() { return modelRoot; },
+    get postchain() { return postchain; },
   };
   window.__cwoDbg = function () {
     return {
@@ -1484,6 +1546,7 @@ bindToolbar();
       tgt: orbit ? [Math.round(orbit.target.x * 10) / 10, Math.round(orbit.target.y * 10) / 10, Math.round(orbit.target.z * 10) / 10] : null,
       rad: orbit ? Math.round(orbit.radius * 10) / 10 : null,
       showStructures: showStructures, mapMode: mapMode, VIEW_SIZE: VIEW_SIZE,
+      postOn: postOn, hasPostchain: !!postchain,
       gates: terrainGates.length ? [terrainGates.filter(function (g) { return g.mesh.visible; }).length, terrainGates.length] : null,
       inScene: !!(modelRoot && scene && scene.children.indexOf(modelRoot) >= 0),
       sceneKids: scene ? scene.children.length : -1,
