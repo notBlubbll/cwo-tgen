@@ -579,7 +579,15 @@
     const sand = sandAmount(x, y, hum, cliffs, desert);
     const level = heightFinal(x, y, elevation, cliffs, river, lavaRiver, poisonRiver,
       sand, road, mountainsW, area, mode || 0, s, mountainsW);
-    if (HT_CACHE.size > 400000) HT_CACHE.clear();
+    // Evict BEFORE insert. Clearing SURF after the set dropped the entry just
+    // written while HT kept the key, so the next surfaceInfo() early-returned
+    // here and handed back undefined (surfaceblock2019 then wiped both caches).
+    // One zone is ~1e6 columns; the cap still bounds memory, but a hit on HT
+    // must keep its SURF envelope.
+    if (HT_CACHE.size > 400000 || SURF_CACHE.size > 400000) {
+      HT_CACHE.clear();
+      SURF_CACHE.clear();
+    }
     HT_CACHE.set(key, level);
     // surface envelope for the renderer (colors/paving/carving), same point domain
     SURF_CACHE.set(x + "," + y, {
@@ -588,7 +596,6 @@
       mountains: mountainsW, firelands: firelands, undead: undeadW, desert,
       biome: s.nearestBiome, areaType: area.type, areaInfluence: area.influence,
     });
-    if (SURF_CACHE.size > 400000) SURF_CACHE.clear();
     return level;
   }
   // surface envelope at a point (computes the height if not cached — the render

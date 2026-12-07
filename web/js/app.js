@@ -319,6 +319,7 @@ function onResize() {
   let _bakeClock = 0;              // LRU stamp
   let _cacheViewSize = VIEW_SIZE;  // VIEW_SIZE cycle invalidates every baked geometry
   let _bakeHits = 0, _bakeMisses = 0, _bakeFreshMs = 0, _bakeFreshGridMs = 0, _bakeFreshMeshMs = 0;
+  let _zoneBakeGen = 0; // bumped on every loadChunk; a sliced zone bake aborts when it changes
 
   function zoneKeyOf(cx, cz) {
     return Math.floor((cx * VIEW_SIZE) / ZONE_UNITS) + "," +
@@ -343,6 +344,12 @@ function onResize() {
     for (const z of _bakeCache.values()) for (const b of z.chunks.values()) disposeBake(b);
     _bakeCache.clear();
     _cacheViewSize = VIEW_SIZE;
+  }
+
+  function chunkIsCached(cx, cz) {
+    if (VIEW_SIZE !== _cacheViewSize) return false;
+    const z = _bakeCache.get(zoneKeyOf(cx, cz));
+    return !!(z && z.chunks.has(cx + "," + cz));
   }
 
   function bakedChunk(cx, cz) {
@@ -850,6 +857,7 @@ const occ = new Set();
     })));
     const __bakeT0 = performance.now();
     _bakeHits = 0; _bakeMisses = 0; _bakeFreshMs = 0; _bakeFreshGridMs = 0; _bakeFreshMeshMs = 0;
+    const bakeGen = ++_zoneBakeGen; // cancels any zone bake still slicing from the previous load
     const liveZones = new Set(); // zones this scene displays — never evicted below
     const grab = (bx, bz) => {
       const b = bakedChunk(bx, bz);
@@ -861,23 +869,34 @@ const occ = new Set();
     modelRoot.add(built.mesh);
     modelRoot.add(built.feats);
     modelRoot.add(built.roads);
-    // A zone is 1024 voxels = 64 structure cells of 16. At the 64 view the
-    // neighbours are the rest of the zone the user asked to see — render them
-    // as terrain (features included; structures stay on the focused cell).
+    // A zone is 1024 voxels = 16x16 chunks of VIEW 64. The neighbours are the
+    // rest of that window (features included; structures stay on the focused
+    // cell). A COLD window is ~1e6 height columns (~2 min, measured) and used
+    // to run as one synchronous loop, so the first jump off the cached survey
+    // zone — e.g. (33554457, 20), same cost as (0,0), NOT a precision blow-up —
+    // froze the page with no paint. Cached chunks still attach inline (a warm
+    // zone, including the survey home, stays instant). Misses are baked one
+    // chunk per turn so the event loop can paint and accept the next move.
     const zoneOff = [];
+    const pending = [];
     if (CS < 1024) {
       const R = Math.round(ZONE_UNITS / CS);
       for (let dz = 0; dz < R; dz++) for (let dx = 0; dx < R; dx++) {
         if (dx === 0 && dz === 0) continue;
-        const nb = grab(cx + dx, cz + dz);
-        const offX = dx * CS * VOXEL_SCALE, offZ = dz * CS * VOXEL_SCALE;
-        placeBake(nb, offX, offZ);
-        modelRoot.add(nb.mesh);
-        modelRoot.add(nb.feats);
-        modelRoot.add(nb.roads);
-        nb.gateOffX = offX;
-        nb.gateOffZ = offZ;
-        zoneOff.push(nb);
+        liveZones.add(zoneKeyOf(cx + dx, cz + dz));
+        if (chunkIsCached(cx + dx, cz + dz)) {
+          const nb = grab(cx + dx, cz + dz);
+          const offX = dx * CS * VOXEL_SCALE, offZ = dz * CS * VOXEL_SCALE;
+          placeBake(nb, offX, offZ);
+          modelRoot.add(nb.mesh);
+          modelRoot.add(nb.feats);
+          modelRoot.add(nb.roads);
+          nb.gateOffX = offX;
+          nb.gateOffZ = offZ;
+          zoneOff.push(nb);
+        } else {
+          pending.push([dx, dz]);
+        }
       }
     }
     // Per-frame visible() gates (draw.comp chain, plasma:351-367): one entry
@@ -893,19 +912,80 @@ const occ = new Set();
     for (const nb of zoneOff) addGates(nb, nb.gateOffX, nb.gateOffZ);
     // Bake telemetry (live-verification hook): window.__voxelBake + console.
     // gridMs/mesherMs count ONLY freshly baked chunks — cache hits skip the bake;
-    // fresh/cached report this load's hit split.
-    {
+    // fresh/cached report this load's hit split. While a cold zone is still
+    // slicing, phase is "baking" and syncMs is the time until the page was
+    // given back (focused chunk + cache hits); totalMs updates as slices land.
+    const planned = 1 + zoneOff.length + pending.length;
+    let syncMs = 0;
+    const publishBake = (phase) => {
       let qTot = 0, vTot = 0, cTot = 0;
       for (const b of [built].concat(zoneOff)) { qTot += b.quads; vTot += b.verts; cTot += b.chunksBuilt; }
-      const totalMs = performance.now() - __bakeT0;
-      window.__voxelBake = { view: CS, zones: 1 + zoneOff.length, chunks: cTot, quads: qTot, verts: vTot,
+      const totalMs = Math.round(performance.now() - __bakeT0);
+      if (!syncMs) syncMs = totalMs;
+      const placed = 1 + zoneOff.length;
+      window.__voxelBake = { view: CS, zones: placed, planned: planned, phase: phase,
+        chunks: cTot, quads: qTot, verts: vTot,
         segs: built.segs, gridMs: Math.round(_bakeFreshGridMs), mesherMs: Math.round(_bakeFreshMeshMs),
-        fresh: _bakeMisses, cached: _bakeHits, freshMs: Math.round(_bakeFreshMs), totalMs: Math.round(totalMs) };
-      console.info("[voxel-bake] view=" + CS + " zones=" + (1 + zoneOff.length) + " chunks=" + cTot +
-        " quads=" + qTot + " verts=" + vTot + " segs=" + built.segs +
-        " grid=" + Math.round(_bakeFreshGridMs) + "ms mesher=" + Math.round(_bakeFreshMeshMs) + "ms" +
-        " fresh=" + _bakeMisses + " cached=" + _bakeHits +
-        " total=" + Math.round(totalMs) + "ms");
+        fresh: _bakeMisses, cached: _bakeHits, freshMs: Math.round(_bakeFreshMs),
+        syncMs: syncMs, totalMs: totalMs };
+      if (phase !== "baking" || placed % 32 === 0) {
+        console.info("[voxel-bake] " + phase + " view=" + CS + " placed=" + placed + "/" + planned +
+          " chunks=" + cTot + " quads=" + qTot + " verts=" + vTot + " segs=" + built.segs +
+          " grid=" + Math.round(_bakeFreshGridMs) + "ms mesher=" + Math.round(_bakeFreshMeshMs) + "ms" +
+          " fresh=" + _bakeMisses + " cached=" + _bakeHits +
+          " sync=" + syncMs + "ms total=" + totalMs + "ms");
+      }
+    };
+    const HUD_SUB_3D = "REAL 0.2.5 TERRAIN · 1 ZONE = 64×64 UNITS (1x VOXELS)";
+    const setBakeStatus = (text) => {
+      const el = document.getElementById("hud-sub");
+      if (!el || mapMode) return;
+      el.textContent = text || HUD_SUB_3D;
+    };
+    const root = modelRoot;
+    const finishSlice = () => {
+      if (bakeGen !== _zoneBakeGen || modelRoot !== root) return;
+      const zoneSize = (CS < 1024 ? 1024 : CS) * VOXEL_SCALE;
+      orbit.desiredTarget.set(zoneSize / 2, 1, zoneSize / 2);
+      orbit.targetRadius = Math.max(9, zoneSize * 1.45);
+      publishBake("done");
+      setBakeStatus("");
+      const zoneCells = zoneOff.reduce((n, b) => n + b.cells, built.cells);
+      const zoneTris = zoneOff.reduce((n, b) => n + b.triangles, built.triangles);
+      updateHUD(built, sites, { cells: zoneCells, tris: zoneTris, tiles: (CS < 1024 ? 1024 / CS : 1) });
+    };
+    const bakeNext = () => {
+      if (bakeGen !== _zoneBakeGen || modelRoot !== root) return;
+      const item = pending.shift();
+      if (!item) { finishSlice(); return; }
+      const dx = item[0], dz = item[1];
+      try {
+        const nb = grab(cx + dx, cz + dz);
+        const offX = dx * CS * VOXEL_SCALE, offZ = dz * CS * VOXEL_SCALE;
+        placeBake(nb, offX, offZ);
+        root.add(nb.mesh);
+        root.add(nb.feats);
+        root.add(nb.roads);
+        nb.gateOffX = offX;
+        nb.gateOffZ = offZ;
+        zoneOff.push(nb);
+        addGates(nb, offX, offZ);
+      } catch (err) {
+        console.error("[loadChunk] neighbour bake failed at +" + dx + ",+" + dz + ":", err);
+      }
+      const placed = 1 + zoneOff.length;
+      setBakeStatus("BAKING ZONE " + placed + "/" + planned + " · (" + cx + ", " + cz + ")");
+      publishBake("baking");
+      if (pending.length) setTimeout(bakeNext, 0);
+      else finishSlice();
+    };
+    if (pending.length) {
+      setBakeStatus("BAKING ZONE " + (1 + zoneOff.length) + "/" + planned + " · (" + cx + ", " + cz + ")");
+      publishBake("sync");
+      setTimeout(bakeNext, 0);
+    } else {
+      publishBake("done");
+      setBakeStatus("");
     }
     const structNodes = [];
 
@@ -1061,9 +1141,12 @@ const occ = new Set();
     gridHelper.visible = showGrid;
     evictBakeCache(liveZones); // LRU: displayed zones always stay; spare zones capped + disposed
 
-    const size = (CS < 1024 ? 1024 : CS) * VOXEL_SCALE;
-    orbit.desiredTarget.set(size / 2, 1, size / 2);
-    orbit.targetRadius = Math.max(9, size * 1.45);
+    // Cold zone: frame the focused chunk (the only mesh that exists yet) so the
+    // view isn't an empty 1024-unit window. finishSlice pulls back to the zone
+    // once the sliced neighbours have landed.
+    const frameSize = pending.length ? CS * VOXEL_SCALE : (CS < 1024 ? 1024 : CS) * VOXEL_SCALE;
+    orbit.desiredTarget.set(frameSize / 2, 1, frameSize / 2);
+    orbit.targetRadius = Math.max(9, frameSize * 1.45);
 
     const zoneCells = zoneOff.reduce((n, b) => n + b.cells, built.cells);
     const zoneTris = zoneOff.reduce((n, b) => n + b.triangles, built.triangles);
