@@ -516,7 +516,28 @@
    * (sea-plane overlay territory downstream, Zone.cpp:1188-1189); `flags` = 1
    * (BlockFlagDestructible) on snow caps (Zone.cpp:2069).
    */
+  // decide() is a pure function of (x, z): every input is a pure height/noise
+  // sample. The source runs it per column (Zone.cpp:2040 reads the column and
+  // its four neighbours — frequencies are per-block, not per 16² tile), so the
+  // result cannot be shared across a tile. Memoising the column is safe and is
+  // what a VIEW-size change re-reads; the first bake still computes each column
+  // once. Cap matches the height cache (one zone plus the neighbour ring).
+  const DEC_CACHE = new Map();
+  let DEC_N = 0;
   function decide(x, z) {
+    let row = DEC_CACHE.get(x);
+    if (row !== undefined) {
+      const hit = row.get(z);
+      if (hit !== undefined) return hit;
+    }
+    const result = decideUncached(x, z);
+    if (DEC_N > 1200000) { DEC_CACHE.clear(); DEC_N = 0; row = undefined; }
+    if (row === undefined) { row = new Map(); DEC_CACHE.set(x, row); }
+    row.set(z, result);
+    DEC_N++;
+    return result;
+  }
+  function decideUncached(x, z) {
     const info = surfaceInfoResilient(x, z);   // eviction-corner resilient (see above)
     const level = info.level;
     const ground = floorToInt(level);            // int ground = floor(terrainHeight), Zone.cpp:2057

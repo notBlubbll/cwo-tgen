@@ -59,26 +59,43 @@
   function max(a, b) { return a > b ? a : b; }
 
   // ---- region grid (verbatim: landCenter / landBiome / findNearestRegion) ----------
+  // Nested numeric maps: the old "x,y" string key allocated a string on every
+  // lookup, hit or miss. Land cells are pure functions of integer indices, so a
+  // Map<x, Map<y, value>> returns the same value the string key did.
   const LC_CACHE = new Map();
+  let LC_N = 0;
   function landCenter(x, y) {
-    const key = x + "," + y;
-    let v = LC_CACHE.get(key);
-    if (v !== undefined) return v;
+    let row = LC_CACHE.get(x);
+    if (row !== undefined) {
+      const v = row.get(y);
+      if (v !== undefined) return v;
+    } else {
+      row = new Map();
+      LC_CACHE.set(x, row);
+    }
     const m = BLOCKS_PER_LAND - 2 * LAND_CENTER_MARGIN;
-    v = {
+    const v = {
       x: (x << 13) + LAND_CENTER_MARGIN + (P.fastRandom(x + 58014, y) % m),
       y: (P.fastRandom(x + 460082, y) % m) + (y << 13) + LAND_CENTER_MARGIN,
     };
-    if (LC_CACHE.size > 100000) LC_CACHE.clear();
-    LC_CACHE.set(key, v);
+    if (LC_N > 100000) { LC_CACHE.clear(); LC_N = 0; row = new Map(); LC_CACHE.set(x, row); }
+    row.set(y, v);
+    LC_N++;
     return v;
   }
   const LB_CACHE = new Map();
+  let LB_N = 0;
   function landBiome(x, y) {
     if (x >= -1 && x <= 1 && y >= -1 && y <= 1) return B.HILLS;
-    const key = x + "," + y;
-    let v = LB_CACHE.get(key);
-    if (v !== undefined) return v;
+    let row = LB_CACHE.get(x);
+    if (row !== undefined) {
+      const v = row.get(y);
+      if (v !== undefined) return v;
+    } else {
+      row = new Map();
+      LB_CACHE.set(x, row);
+    }
+    let v;
     switch (P.fastRandom(x + 737112, y) % 50) {
       case 1: case 2: case 3: case 4: v = B.HILLS; break;
       case 5: case 6: case 7: v = B.PLAINS; break;
@@ -95,26 +112,31 @@
       case 30: case 31: v = B.DARKWOODS; break;
       default: v = B.OCEAN; break;
     }
-    if (LB_CACHE.size > 100000) LB_CACHE.clear();
-    LB_CACHE.set(key, v);
+    if (LB_N > 100000) { LB_CACHE.clear(); LB_N = 0; row = new Map(); LB_CACHE.set(x, row); }
+    row.set(y, v);
+    LB_N++;
     return v;
   }
   function isForestBiome(biome) { return biome === B.WOODLANDS || biome === B.JUNGLE || biome === B.DARKWOODS || biome === B.SNOWFOREST; }
-  // the anisotropic position warp (verbatim; ±1024 along each axis)
+  // the anisotropic position warp (verbatim; ±1024 along each axis).
+  // One scratch object: warped() is not re-entrant and every caller copies the
+  // coordinates out before the next call. Same two noise evaluations as the
+  // fresh-object form, so the numbers do not change.
+  const _warp = { x: 0, y: 0 };
   function warped(x, y) {
-    return {
-      x: x + noise(x * 0.0003 + 8432.0, y * 0.0006 + 9438.0) * 0.125 * BLOCKS_PER_LAND,
-      y: x === undefined ? 0 : y + noise(x * 0.0006 + 567.0, y * 0.0003 + 1223.0) * 0.125 * BLOCKS_PER_LAND,
-    };
+    _warp.x = x + noise(x * 0.0003 + 8432.0, y * 0.0006 + 9438.0) * 0.125 * BLOCKS_PER_LAND;
+    _warp.y = x === undefined ? 0 : y + noise(x * 0.0006 + 567.0, y * 0.0003 + 1223.0) * 0.125 * BLOCKS_PER_LAND;
+    return _warp;
   }
   function findNearestRegion(x, y) {
     const pos = warped(x, y);
-    const minX = Math.floor(pos.x / BLOCKS_PER_LAND) - 1, maxX = Math.floor(pos.x / BLOCKS_PER_LAND) + 1;
-    const minY = Math.floor(pos.y / BLOCKS_PER_LAND) - 1, maxY = Math.floor(pos.y / BLOCKS_PER_LAND) + 1;
+    const px = pos.x, py = pos.y;
+    const minX = Math.floor(px / BLOCKS_PER_LAND) - 1, maxX = Math.floor(px / BLOCKS_PER_LAND) + 1;
+    const minY = Math.floor(py / BLOCKS_PER_LAND) - 1, maxY = Math.floor(py / BLOCKS_PER_LAND) + 1;
     let best = -1, result = { x: -1, y: -1 };
     for (let i = minX; i <= maxX; i++) for (let j = minY; j <= maxY; j++) {
       const c = landCenter(i, j);
-      const dx = pos.x - c.x, dy = pos.y - c.y;
+      const dx = px - c.x, dy = py - c.y;
       const d2 = dy*dy + dx*dx;
       if (best < 0 || d2 < best) { best = d2; result = { x: i, y: j }; }
     }
@@ -122,20 +144,31 @@
   }
 
   // ---- BiomeSample (verbatim methods over the 3x3 land grid) -----------------------
-  function biomeSample(x, y) {
-    const pos = warped(x, y);
-    const minX = Math.floor(pos.x / BLOCKS_PER_LAND) - 1, maxX = Math.floor(pos.x / BLOCKS_PER_LAND) + 1;
-    const minY = Math.floor(pos.y / BLOCKS_PER_LAND) - 1, maxY = Math.floor(pos.y / BLOCKS_PER_LAND) + 1;
-    const s = {
-      x, y,
-      biomes: [[0,0,0],[0,0,0],[0,0,0]],
-      squaredDistances: [[0,0,0],[0,0,0],[0,0,0]],
+  function blankSample() {
+    return {
+      x: 0, y: 0,
+      biomes: [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
+      squaredDistances: [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
       nearestSquaredDistance: -1, nearestBiome: B.NONE,
     };
+  }
+  // Two reused samples. heightImpl holds slot 0 across heightFinal, which takes
+  // slot 1 for the place-centre sample and releases it before returning. The
+  // public biomeSample() still allocates, so a caller that keeps the object is
+  // unaffected. Filling writes the same fields the fresh object used to hold.
+  const BIO_SCRATCH = [blankSample(), blankSample()];
+  let bioSp = 0;
+  function fillBiome(s, x, y) {
+    const pos = warped(x, y);
+    const px = pos.x, py = pos.y; // copy: warped() reuses one object
+    const minX = Math.floor(px / BLOCKS_PER_LAND) - 1, maxX = Math.floor(px / BLOCKS_PER_LAND) + 1;
+    const minY = Math.floor(py / BLOCKS_PER_LAND) - 1, maxY = Math.floor(py / BLOCKS_PER_LAND) + 1;
+    s.x = x; s.y = y;
+    s.nearestSquaredDistance = -1; s.nearestBiome = B.NONE;
     for (let i = minX; i <= maxX; i++) for (let j = minY; j <= maxY; j++) {
       const c = landCenter(i, j);
-      const dx = pos.x - c.x, dy = pos.y - c.y;
-      const d2 = dy*dy + dx*dx;
+      const dx = px - c.x, dy = py - c.y;
+      const d2 = dy * dy + dx * dx;
       const biome = landBiome(i, j);
       s.biomes[i - minX][j - minY] = biome;
       s.squaredDistances[i - minX][j - minY] = d2;
@@ -145,6 +178,13 @@
     }
     return s;
   }
+  function biomeSample(x, y) {
+    return fillBiome(blankSample(), x, y);
+  }
+  function pushBiome(x, y) {
+    return fillBiome(BIO_SCRATCH[bioSp++], x, y);
+  }
+  function popBiome() { bioSp--; }
   function weight(s, squaredDistance, slope) {
     if (squaredDistance >= 0 && squaredDistance >= s.nearestSquaredDistance) {
       return max(1 - (squaredDistance - s.nearestSquaredDistance) * slope * slope, 0);
@@ -278,6 +318,69 @@
     const dx = offsetY - spanY * t, dy = offsetX - spanX * t;
     return dx*dx + dy*dy;
   }
+  // Road GRAPH of one place-cell: which neighbour links exist and their
+  // endpoints. Depends only on the cell index (fastRandom + placeCenter), not on
+  // the column, so the bake was rebuilding it ~9 times per column. Segments are
+  // stored in the exact order streetAmount multiplied them; a link that fired
+  // twice (the -x test is repeated with the same salt) is stored twice, so the
+  // product (1 * w1) * w2 is unchanged. The empty fastRandom whose body was `{}`
+  // and the unused hx2/isLargePlace(i+1) are not evaluated — both are pure, and
+  // nothing read their results.
+  const SEG_CACHE = new Map();
+  let SEG_N = 0;
+  function roadSegments(i, j) {
+    let row = SEG_CACHE.get(i);
+    if (row !== undefined) {
+      const hit = row.get(j);
+      if (hit !== undefined) return hit;
+    } else {
+      row = new Map();
+      SEG_CACHE.set(i, row);
+    }
+    const large = P.isLargePlace(i, j);
+    const center = P.placeCenter(i, j, large);
+    const cx = center.x, cy = center.y;
+    let hashX = i, hashY = j;
+    if (large) { hashX = Math.floor(hashX / 2) * 2; hashY = Math.floor(hashY / 2) * 2; }
+    // hx/hy match the source: large snaps to the even cell, then snaps again
+    // (a no-op once already even). fastRandom is pure, so one roll of a salt
+    // equals the source's repeated rolls of that same salt.
+    const hx = large ? Math.floor(hashX / 2) * 2 : hashX;
+    const hy = large ? Math.floor(hashY / 2) * 2 : hashY;
+    const segs = [];
+    const add = (oi, oj, fromOther) => {
+      const other = P.placeCenter(oi, oj, P.isLargePlace(oi, oj));
+      if (other.x !== cx || other.y !== cy) {
+        if (fromOther) segs.push(other.x, other.y, cx, cy);
+        else segs.push(cx, cy, other.x, other.y);
+      }
+    };
+    // Salt (hx+531813, hy) gates +x, then -x, then -x AGAIN (the source's third
+    // test uses the same arguments: (large?even(i):i)+531813). Kept twice so the
+    // weight is squared exactly when both copies fire.
+    if (P.fastRandom(hx + 531813, hy) & 1) {
+      add(i + 1, j, false);
+      add(i - 1, j, true);
+      add(i - 1, j, true);
+    }
+    if (P.fastRandom((large ? Math.floor((i + 1) / 2) * 2 : i + 1) + 531813,
+                     (large ? Math.floor(j / 2) * 2 : j)) & 1) {
+      add(i + 1, j, false);
+    }
+    if (P.fastRandom((large ? Math.floor(i / 2) * 2 : i) + 2648358,
+                     (large ? Math.floor(j / 2) * 2 : j)) & 1) {
+      add(i, j - 1, true);
+    }
+    if (P.fastRandom((large ? Math.floor(i / 2) * 2 : i) + 2648358,
+                     (large ? Math.floor((j + 1) / 2) * 2 : j + 1)) & 1) {
+      add(i, j + 1, false);
+    }
+    const packed = new Float64Array(segs);
+    if (SEG_N > 20000) { SEG_CACHE.clear(); SEG_N = 0; row = new Map(); SEG_CACHE.set(i, row); }
+    row.set(j, packed);
+    SEG_N++;
+    return packed;
+  }
   function streetAmount(x, y, areaType, areaInfluence, area, placeInfo) {
     let warpX = noise(x * 0.0025 + 2346.0, y * 0.005 + 64565.0) * 128;
     warpX += noise(x * 0.005 + 4234.0, y * 0.01 + 5434545.0) * 32;
@@ -291,51 +394,10 @@
     const cellX = Math.floor(posX / 1024), cellY = Math.floor(posY / 1024);
     let result = 1.0;
     for (let i = cellX - 1; i <= cellX + 1; i++) for (let j = cellY - 1; j <= cellY + 1; j++) {
-      const large = P.isLargePlace(i, j);
-      const center = P.placeCenter(i, j, large);
+      const segs = roadSegments(i, j);
       let weight = 1.0;
-      let hashX = i, hashY = j;
-      if (large) { hashX = Math.floor(hashX/2)*2; hashY = Math.floor(hashY/2)*2; }
-      const cX = Math.floor(center.x/2)*2, cY = Math.floor(center.y/2)*2;
-      // +x link
-      let hx = large ? Math.floor(hashX/2)*2 : hashX, hy = large ? Math.floor(hashY/2)*2 : hashY;
-      if (P.fastRandom(hx + 531813, hy) & 1) {
-        const other = P.placeCenter(i + 1, j, P.isLargePlace(i + 1, j));
-        if (other.x !== center.x || other.y !== center.y)
-          weight *= roadWeight(segDist2(posX, posY, center.x, center.y, other.x, other.y));
-      }
-      // -x link
-      if (P.fastRandom(hx + 531813, hy) & 1) {
-        const other = P.placeCenter(i - 1, j, P.isLargePlace(i - 1, j));
-        if (other.x !== center.x || other.y !== center.y)
-          weight *= roadWeight(segDist2(posX, posY, other.x, other.y, center.x, center.y));
-      }
-      // +z link
-      let hx2 = i + 1, hy2 = j;
-      if (P.isLargePlace(i + 1, j)) { hx2 = Math.floor(hx2/2)*2; }
-      // NOTE verbatim: the +/- links re-roll with the ORIGINAL salts; the
-      // y-direction links use 2648358. Transcribed accordingly:
-      if (P.fastRandom(large ? Math.floor((i)/2)*2 : i + 531813 - 531813, hy) & 1) {} // (salt clarified below)
-      if (P.fastRandom((large ? Math.floor(i/2)*2 : i) + 531813, (large ? Math.floor(j/2)*2 : j)) & 1) {
-        const other = P.placeCenter(i - 1, j, P.isLargePlace(i - 1, j));
-        if (other.x !== center.x || other.y !== center.y)
-          weight *= roadWeight(segDist2(posX, posY, other.x, other.y, center.x, center.y));
-      }
-      if (P.fastRandom((large ? Math.floor((i+1)/2)*2 : i+1) + 531813, (large ? Math.floor(j/2)*2 : j)) & 1) {
-        const other = P.placeCenter(i + 1, j, P.isLargePlace(i + 1, j));
-        if (other.x !== center.x || other.y !== center.y)
-          weight *= roadWeight(segDist2(posX, posY, center.x, center.y, other.x, other.y));
-      }
-      // y-direction links (salt 2648358)
-      if (P.fastRandom((large ? Math.floor(i/2)*2 : i) + 2648358, (large ? Math.floor(j/2)*2 : j)) & 1) {
-        const other = P.placeCenter(i, j - 1, P.isLargePlace(i, j - 1));
-        if (other.x !== center.x || other.y !== center.y)
-          weight *= roadWeight(segDist2(posX, posY, other.x, other.y, center.x, center.y));
-      }
-      if (P.fastRandom((large ? Math.floor(i/2)*2 : i) + 2648358, (large ? Math.floor((j+1)/2)*2 : j+1)) & 1) {
-        const other = P.placeCenter(i, j + 1, P.isLargePlace(i, j + 1));
-        if (other.x !== center.x || other.y !== center.y)
-          weight *= roadWeight(segDist2(posX, posY, center.x, center.y, other.x, other.y));
+      for (let s = 0; s < segs.length; s += 4) {
+        weight *= roadWeight(segDist2(posX, posY, segs[s], segs[s + 1], segs[s + 2], segs[s + 3]));
       }
       result *= weight;
     }
@@ -541,26 +603,71 @@
   }
 
   // ---- THE height chain (WorldPlaces.cpp outer + GeometryWorld.cpp final, verbatim) -
-  const HT_CACHE = new Map();
+  // Numeric nested maps instead of "x,y,mode" strings. A zone is ~1.05e6 columns;
+  // the old 400k cap cleared both caches mid-bake and recomputed the same pure
+  // function. 1.2e6 holds one zone plus the decide() neighbour ring, so a later
+  // VIEW size re-reads this grid instead of rebuilding it. A miss still runs the
+  // identical heightImpl body, so values do not depend on the cap.
+  const HT_BY_MODE = new Map();
   const SURF_CACHE = new Map();
-  function heightImpl(x, y, mode) {
-    const key = x + "," + y + "," + (mode || 0);
-    const hit = HT_CACHE.get(key);
-    if (hit !== undefined) return hit;
-    const s = biomeSample(x, y);
-    // fillAreaInfo = getPlace + getPlaceInfluence (verbatim construction)
-    const cellX = Math.floor(x / 1024), cellY = Math.floor(y / 1024);
+  let HT_N = 0, SURF_N = 0;
+  const HT_CAP = 1200000;
+  // Place-cell record. locationType/environmentType/placeCenter are pure in the
+  // cell index, so every column of a zone shares one record. The per-column
+  // distance and influence are written into AREA_SCRATCH (callers use `area`
+  // synchronously and never retain it).
+  const AREA_CELL = new Map();
+  const AREA_SCRATCH = { type: 0, large: false, radius: 0, center: null,
+    environment: 0, squaredDistance: 0, influence: 0 };
+  function areaStatic(cellX, cellY) {
+    let row = AREA_CELL.get(cellX);
+    if (row !== undefined) {
+      const v = row.get(cellY);
+      if (v !== undefined) return v;
+    } else {
+      row = new Map();
+      AREA_CELL.set(cellX, row);
+    }
     const large = P.isLargePlace(cellX, cellY);
     const type = P.locationType(cellX, cellY, large);
-    const area = { type, large, radius: 0, center: null, environment: P.ENV_TYPE.NONE,
-                   squaredDistance: 0, influence: 0 };
+    const v = { type, large, radius: 0, center: null, environment: P.ENV_TYPE.NONE };
     if (type !== P.PLACE.NONE) {
-      area.radius = large ? LARGE_RADIUS : SMALL_RADIUS;
-      area.center = P.placeCenter(cellX, cellY, large);
-      area.environment = P.environmentType(cellX, cellY, type, large);
-      const dx = x - area.center.x, dy = y - area.center.y;
-      area.squaredDistance = dx*dx + dy*dy;
-      const sr = area.radius * area.radius;
+      v.radius = large ? LARGE_RADIUS : SMALL_RADIUS;
+      v.center = P.placeCenter(cellX, cellY, large);
+      v.environment = P.environmentType(cellX, cellY, type, large);
+    }
+    row.set(cellY, v);
+    return v;
+  }
+  function heightImpl(x, y, mode) {
+    const m = mode || 0;
+    let ht = HT_BY_MODE.get(m);
+    if (ht !== undefined) {
+      const row = ht.get(x);
+      if (row !== undefined) {
+        const hit = row.get(y);
+        if (hit !== undefined) return hit;
+      }
+    }
+    const s = pushBiome(x, y);
+    // fillAreaInfo = getPlace + getPlaceInfluence (verbatim construction).
+    // type/centre/environment are constant across a 1024² place cell. locationType
+    // builds a fresh env closure on every call, so doing that per column was pure
+    // waste; the cached record is the same one it would have returned.
+    const cellX = Math.floor(x / 1024), cellY = Math.floor(y / 1024);
+    const st = areaStatic(cellX, cellY);
+    const area = AREA_SCRATCH;
+    area.type = st.type;
+    area.large = st.large;
+    area.radius = st.radius;
+    area.center = st.center;
+    area.environment = st.environment;
+    area.squaredDistance = 0;
+    area.influence = 0;
+    if (st.type !== P.PLACE.NONE) {
+      const dx = x - st.center.x, dy = y - st.center.y;
+      area.squaredDistance = dx * dx + dy * dy;
+      const sr = st.radius * st.radius;
       area.influence = area.squaredDistance >= sr ? 0 :
         (1 - area.squaredDistance / sr) * (1 - area.squaredDistance / sr);
     }
@@ -577,32 +684,47 @@
     const hum = humidity(s);
     const temp = temperature(s, area.type, area.influence);
     const sand = sandAmount(x, y, hum, cliffs, desert);
+    // nearestBiome is the only field still needed after heightFinal, which pushes
+    // its own biome sample onto the scratch stack.
+    const nearestBiome = s.nearestBiome;
     const level = heightFinal(x, y, elevation, cliffs, river, lavaRiver, poisonRiver,
-      sand, road, mountainsW, area, mode || 0, s, mountainsW);
-    // Evict BEFORE insert. Clearing SURF after the set dropped the entry just
-    // written while HT kept the key, so the next surfaceInfo() early-returned
-    // here and handed back undefined (surfaceblock2019 then wiped both caches).
-    // One zone is ~1e6 columns; the cap still bounds memory, but a hit on HT
-    // must keep its SURF envelope.
-    if (HT_CACHE.size > 400000 || SURF_CACHE.size > 400000) {
-      HT_CACHE.clear();
+      sand, road, mountainsW, area, m, s, mountainsW);
+    popBiome();
+    // Evict BEFORE insert so the entry just written cannot be the one dropped
+    // (a hit on HT must keep its SURF envelope — surfaceblock2019 depends on it).
+    if (HT_N > HT_CAP || SURF_N > HT_CAP) {
+      HT_BY_MODE.clear();
       SURF_CACHE.clear();
+      HT_N = 0; SURF_N = 0;
+      ht = undefined;
     }
-    HT_CACHE.set(key, level);
+    if (ht === undefined) { ht = new Map(); HT_BY_MODE.set(m, ht); }
+    let row = ht.get(x);
+    if (row === undefined) { row = new Map(); ht.set(x, row); }
+    row.set(y, level);
+    HT_N++;
     // surface envelope for the renderer (colors/paving/carving), same point domain
-    SURF_CACHE.set(x + "," + y, {
+    let srow = SURF_CACHE.get(x);
+    if (srow === undefined) { srow = new Map(); SURF_CACHE.set(x, srow); }
+    srow.set(y, {
       level, street: road, cliffs, cave: caveDensity(x, y, area.type, area.influence),
       sand, river, lavaRiver, poisonRiver, temp, hum,
       mountains: mountainsW, firelands: firelands, undead: undeadW, desert,
-      biome: s.nearestBiome, areaType: area.type, areaInfluence: area.influence,
+      biome: nearestBiome, areaType: area.type, areaInfluence: area.influence,
     });
+    SURF_N++;
     return level;
   }
   // surface envelope at a point (computes the height if not cached — the render
   // path queries height first, so this is a cache hit there)
   function surfaceInfo(x, y) {
-    let v = SURF_CACHE.get(x + "," + y);
-    if (v === undefined) { heightImpl(x, y, 0); v = SURF_CACHE.get(x + "," + y); }
+    const srow = SURF_CACHE.get(x);
+    let v = srow === undefined ? undefined : srow.get(y);
+    if (v === undefined) {
+      heightImpl(x, y, 0);
+      const srow2 = SURF_CACHE.get(x);
+      v = srow2 === undefined ? undefined : srow2.get(y);
+    }
     return v;
   }
   function areaInfluenceOf(area) { return area.influence; }
@@ -618,8 +740,9 @@
     let lowWater = false;
     if (area.type !== P.PLACE.NONE && area.influence > 0.0001) {
       const influence = area.influence;
-      const s2 = biomeSample(area.center.x, area.center.y);
+      const s2 = pushBiome(area.center.x, area.center.y);
       let target = biomeElevation(s2, area.type, 1.0);
+      popBiome();
       if (target < 10) { target = 10; lowWater = true; }
       if (target >= 1) {
         const smooth = smoothStep(min(1, influence + influence));
@@ -1281,7 +1404,11 @@
     hasRoofAt, hasBattlementsAt, buildingHeightAt,
     structureLevelAt: structureLevel,
     houseStyleAt: houseStyle,
-    clearCaches() { LC_CACHE.clear(); LB_CACHE.clear(); HT_CACHE.clear(); SURF_CACHE.clear(); },
+    clearCaches() {
+      LC_CACHE.clear(); LB_CACHE.clear(); HT_BY_MODE.clear(); SURF_CACHE.clear(); SEG_CACHE.clear();
+      AREA_CELL.clear();
+      LC_N = 0; LB_N = 0; HT_N = 0; SURF_N = 0; SEG_N = 0;
+    },
     LEVEL_TO_VIEWER: 500,        // viewer scale: hq = 500 + level (sea 500 = level 0)
   };
 })(window);
