@@ -262,17 +262,87 @@
   }
 
   // Cell bytes the shape needs. Vertical extents are the placer's exact stores
-  // (FUN_18036fc80.condensed.c:111 tree 0x10, :130 bush 0x14, :153 rock 0x15).
-  // OPEN: u16@+4 and byte@+0xb are written from the parent structure
-  // (FUN_18036fc80:70-96 pack, :107 param_4). A single (cellX, cellZ) call has
-  // no parent, so both are a position mix. cell[0x11] is the local index
-  // packed at FUN_18036fc80:95; 0 is the corner cell, and with that offset
-  // every u16 keeps the trunk ring inside the 16×16 cell (probed).
+  // (FUN_18024afd0.condensed.c tree +9 = 0x10, bush +9 = 0x14, rock +9 = 0x15).
+  //
+  // The u16 at cell+4 is NOT per-cell. FUN_18024afd0 (asm 0x18024b05f-0x18024b08b)
+  // packs one word from the patch seed and stores it at record+10 for EVERY cell
+  // of the patch (`mov qword [rsp+0xc8], r10`); the emitter's cell base is
+  // record+6 (FUN_1800e5ea0 asm 0x1800e5f44 `lea r15,[r9+rax*8]`, passed as rcx to
+  // FUN_1801108b0 at 0x1800e663c), so record+10 is cell+4. The word's inputs are the
+  // scalar head of FUN_18024a810 (asm salts verified at 0x18024a899/0x18024a8ee/
+  // 0x18024a921/0x18024a97b/0x18024a9aa, nibble table DAT_1805104c0 = 04,02,08,01):
+  //   W  = roll(seed ^ 0x9e3779b9) % 3 + 7
+  //   H  = (roll(seed ^ 0x3c6ef372) & 3) + 6
+  //   c8 = (roll(seed ^ 0xdaa66d2b) & 3) * 4 + 0xc
+  //   c4 = OR of 1..4 nibbles from DAT_1805104c0 (roll ^ 0x1715609d, count ^ 0x78dde6e4)
+  //   t  = c8>=12 ? c8-0xc : c8-9
+  //   u4 = ((t & 0x3fc) << 6) | (c4 << 4) | (H*4 - 24) | (W - 6)   masked to 16 bits
+  // Bits 8-9 of that word are (c8-12)>>2 ∈ {0,1,2,3}, so the emitter's radius
+  // `((u16 >>> 6) & 0xc) + 0xc` is exactly c8 ∈ {12,16,20,24}. A byte-wide stand-in
+  // can never set them, which pinned every tree at radius 12.
+  //
+  // OPEN (2026-12-07): not computable from (cellX, cellZ). Both bytes belong to
+  // the kind-36 plot, and the plot is not this cell. Chain, xref025 on the 0.2.5
+  // image: FUN_18023bfa0 (12 sites) → FUN_18023f690 case 0x24 → FUN_1802472a0(ax,
+  // ay, grid, seed) → FUN_18024afd0 at 0x18024764f. The seed is
+  //   mix(mix(ax*0x165667b1 + ay*0x27d4eb2f + 0xbec20426) * 0x165667b1
+  //       + (ax + ay)*0x27d4eb2f + 0xaa31923d)
+  // and only when mix(ax*0x165667b1 + ay*0x27d4eb2f + 0xe18a3737) % 10 == 0
+  // (asm 0x18023c21f `imul eax, ecx, 0xcccccccd; ror eax, 1; cmp eax, 0x1999999a`).
+  // That roll is skipped unless the area class byte isn't 0x0d, FUN_18024c2a0(ax,
+  // ay, 'CONS') allows it, and a 0xc0-stride scan of the area buffer finds
+  // nothing. FUN_1802472a0 then runs 128 attempts (`cmp r13d, 0x80` at
+  // 0x180247353) and keeps the first whose 64×64 record window is clear
+  // (min level+type > 0x1fe, spread <= 0x30). Stamp origin = (col+3, row+3)
+  // (`lea edx, [rcx+3]` / `lea r8d, [rax+3]` at 0x1802474cc / 0x1802474cf).
+  // b11 = col|(row<<4) is the cell's place inside that W×H rectangle.
+  // Missing context: the area class byte and the 64×64 records the clearance
+  // reads (level @+6, occupancy @+0x1b, the flag bytes). tgen.js featureAt is a
+  // class-0xe tile split by cA >= 0.5; World2019 has macro height and an optional
+  // static __realPoiCells capture. Neither is this grid, so the stand-in below
+  // stays INFERRED — it is not the game's seed, and b11 stays 0 (the corner).
+  //
+  // byte@+0xb: for every cell, first the seed's low byte (`mov byte
+  // [r11+r14*8+0xb], bl` at 0x18024b20c, ebx = param_4 from 0x18024afe3). Bush
+  // cells then overwrite it with the per-hole hash (asm 0x18024b22d `imul
+  // ebp,r8d,0x9e3779b9; xor ebp,ebx; imul ebp,0x165667b1; add ebp,[rsp+0x58]`),
+  // which needs the hole's (col, row). Trees and rocks keep the seed byte.
+  function patchWord(seed) {
+    function roll(salt) {
+      return u32(mixStep(u32(Math.imul(u32(seed ^ salt), 0x165667b1) + 0x391b52f4)));
+    }
+    const W = (roll(0x9e3779b9) % 3) + 7;
+    const H = (roll(0x3c6ef372) & 3) + 6;
+    const c8 = ((roll(0xdaa66d2b) & 3) * 4) + 0x0c;
+    const nib = [0x04, 0x02, 0x08, 0x01]; // DAT_1805104c0
+    const idx = roll(0x1715609d);
+    let c4 = nib[idx & 3];
+    const n = roll(0x78dde6e4) & 3;
+    if (n !== 0) {
+      c4 |= nib[(idx + 1) & 3];
+      if (n !== 1) {
+        c4 |= nib[(idx & 3) ^ 2];
+        if (n !== 2) c4 |= nib[(idx - 1) & 3];
+      }
+    }
+    const t = ((c8 - 0x0c) | 0) >= 0 ? c8 - 0x0c : c8 - 9;
+    return u32(((t & 0x3fc) << 6) | ((c4 & 0xff) << 4) | u32(H * 4 + 0xffe8) | u32(W + 0xfffa)) & 0xffff;
+  }
+
   function cellFields(cellX, cellZ, kind) {
-    const salt = mixStep(u32(Math.imul(cellX | 0, 0x165667b1) + Math.imul(cellZ | 0, 0x27d4eb2f))) & 0xff;
-    if (kind === "tree") return { extent: 0x10, u4: salt, bb: salt, b11: 0 };
-    if (kind === "bush") return { extent: 0x14, u4: 0, bb: salt, b11: 1 << (salt & 3) };
-    return { extent: 0x15, u4: 0, bb: salt, b11: 0 };
+    // INFERRED seed: the planner's own (attempt, seed, ax) mix with the attempt
+    // term dropped, keyed by the cell the viewer is drawing.
+    const seed = u32(mixStep(u32(Math.imul(cellX | 0, 0x165667b1) + Math.imul(cellZ | 0, 0x27d4eb2f))));
+    if (kind === "tree") return { extent: 0x10, u4: patchWord(seed), bb: seed & 0xff, b11: 0 };
+    if (kind === "bush") {
+      // OPEN: the real salt is the hole hash, which needs the hole's (col, row).
+      // The seed byte is what the cell holds until that overwrite, so it is the
+      // closest value this call can produce. The hole-bit nibble is likewise the
+      // quadrant code (1/2/4/8); 1 << (salt & 3) only matches its *shape*.
+      const salt = seed & 0xff;
+      return { extent: 0x14, u4: 0, bb: salt, b11: 1 << (salt & 3) };
+    }
+    return { extent: 0x15, u4: 0, bb: seed & 0xff, b11: 0 };
   }
 
   function klassOf(kind) {
@@ -346,5 +416,10 @@
     return out;
   }
 
-  global.Organic025 = { build: build };
+  global.Organic025 = {
+    build: build,
+    // Exposed for the smoke test only. The viewer calls build().
+    _fields: cellFields,
+    _radius: function (cell) { return ((cell.u4 >>> 6) & 0x0c) + 0x0c; },
+  };
 })(typeof window !== "undefined" ? window : global);
