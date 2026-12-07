@@ -276,9 +276,23 @@
     buildBranch(p, x, y, z, [0, -1, -1], rootR, rootR, len);
   }
 
-  // cpp:372. Noise-displaced ellipsoid. Displacement is one value per column
-  // (noise of two cycles per radius, times 0.3) added to dz/halfHeight.
-  // Only air is written: a cell already holding a block is left alone.
+  // LandmarkBuilder.cpp:370-382. The source fills every cell of the ellipsoid
+  // (`dx²+dy²+vertical² <= 1`), and the comment calls it an ellipsoid whose
+  // height is displaced — a solid, not a shell. `vertical = dz/halfHeight +
+  // noise*0.3` is one value per column (two cycles per radius). On the voxel
+  // grid that shift opens 1-cell windows (leaf, air, leaf) and enclosed
+  // cavities: 26..100 windows and up to 7 cavities on survey oaks, measured
+  // before this change. The core stays the undisplaced ellipsoid (convex, so
+  // a column is a solid run and a cardinal gap cannot open). The noise only
+  // adds the outward rag, the part of the displaced surface that sticks out
+  // past the core.
+  function leafInside(horiz, baseV, displacement) {
+    if (horiz + baseV * baseV <= 1) return true;
+    const vertical = baseV + displacement;
+    return horiz + vertical * vertical <= 1;
+  }
+
+  // cpp:372. Only air is written: a cell already holding a block is left alone.
   function ovalLeaves(p, x, y, z, radius, halfHeight, snow) {
     if (!(radius > 0) || !(halfHeight > 0)) return;
     const mat = snow ? MAT_SNOW_LEAVES : MAT_LEAVES;
@@ -291,8 +305,7 @@
         const dy = ((by - y) + 0.5) / radius;
         const horiz = dy * dy + dx * dx;
         for (let dz = z0; dz <= halfHeight + 2; dz++) {
-          const vertical = dz / halfHeight + displacement;
-          if (horiz + vertical * vertical > 1) continue;
+          if (!leafInside(horiz, dz / halfHeight, displacement)) continue;
           if (p.sink.has(bx, by, z + dz)) continue; // BlockAir / BlockWater only
           p.block(bx, by, z + dz, mat, 1);
         }
@@ -312,8 +325,7 @@
         const dy = ((by - y) + 0.5) / radius;
         const horiz = dy * dy + dx * dx;
         for (let dz = z0; dz <= halfHeight + 2; dz++) {
-          const vertical = dz / halfHeight + displacement;
-          if (horiz + vertical * vertical > 1) continue;
+          if (!leafInside(horiz, dz / halfHeight, displacement)) continue;
           const bz = z + dz;
           if (p.sink.has(bx, by, bz)) continue;
           p.block(bx, by, bz, MAT_LEAVES, 1);
@@ -369,8 +381,8 @@
             const dx = ((bx - b.cx) + 0.5) / b.r;
             const dy = ((by - b.cy) + 0.5) / b.r;
             const displacement = noise(bx * 2 / b.r, by * 2 / b.r) * 0.3;
-            const vertical = (bz - b.cz) / b.h + displacement;
-            if (dx * dx + dy * dy + vertical * vertical <= 1) { owner = b; break; }
+            // Same solid-core rule as ovalLeaves (LandmarkBuilder.cpp:376-382).
+            if (leafInside(dx * dx + dy * dy, (bz - b.cz) / b.h, displacement)) { owner = b; break; }
           }
           if (!owner) continue;
           const half = owner.h;
@@ -715,6 +727,72 @@
     return out;
   }
 
+  // Close 1-voxel canopy windows and enclosed leaf cavities. Iterates because
+  // filling one gap can complete another pair. Stops when no air cell still
+  // has leaves on both sides of an axis — that is exactly "no window".
+  function closeCanopy(sink) {
+    const isLeaf = (m) => m === MAT_LEAVES || m === MAT_SNOW_LEAVES;
+    const key = (x, y, z) => x + "|" + y + "|" + z;
+    const cells = new Map();
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const v of sink.map.values()) {
+      if (!isLeaf(v.mat)) continue;
+      cells.set(key(v.x, v.y, v.z), v);
+      if (v.x < x0) x0 = v.x; if (v.x > x1) x1 = v.x;
+      if (v.y < y0) y0 = v.y; if (v.y > y1) y1 = v.y;
+      if (v.z < z0) z0 = v.z; if (v.z > z1) z1 = v.z;
+    }
+    if (!cells.size) return;
+    const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    for (let pass = 0; pass < 8; pass++) {
+      const add = [];
+      for (let z = z0; z <= z1; z++) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        if (cells.has(key(x, y, z)) || sink.has(x, y, z)) continue;
+        for (const [dx, dy, dz] of axes) {
+          const a = cells.get(key(x + dx, y + dy, z + dz));
+          const b = cells.get(key(x - dx, y - dy, z - dz));
+          if (a && b) { add.push([x, y, z, a]); break; }
+        }
+      }
+      if (!add.length) break;
+      for (const [x, y, z, src] of add) {
+        const v = { x, y, z, c: [src.c[0], src.c[1], src.c[2]], mat: src.mat };
+        cells.set(key(x, y, z), v);
+        sink.put(x, y, z, v.c, v.mat);
+      }
+    }
+    // Air the flood cannot reach without crossing a leaf is an enclosed cavity.
+    // Wood blocks the flood too, but a cell is only filled when a leaf touches
+    // it, so a wood-lined hollow (fallen trunk) is not painted as foliage.
+    const outside = new Set();
+    const q = [];
+    const see = (x, y, z) => {
+      if (x < x0 - 1 || x > x1 + 1 || y < y0 - 1 || y > y1 + 1 || z < z0 - 1 || z > z1 + 1) return;
+      const k = key(x, y, z);
+      if (outside.has(k) || cells.has(k) || sink.has(x, y, z)) return;
+      outside.add(k);
+      q.push(x, y, z);
+    };
+    for (let x = x0 - 1; x <= x1 + 1; x++) for (let y = y0 - 1; y <= y1 + 1; y++) { see(x, y, z0 - 1); see(x, y, z1 + 1); }
+    for (let z = z0; z <= z1; z++) for (let x = x0 - 1; x <= x1 + 1; x++) { see(x, y0 - 1, z); see(x, y1 + 1, z); }
+    for (let z = z0; z <= z1; z++) for (let y = y0; y <= y1; y++) { see(x0 - 1, y, z); see(x1 + 1, y, z); }
+    const D = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    for (let i = 0; i < q.length; i += 3) {
+      const x = q[i], y = q[i + 1], z = q[i + 2];
+      for (const [dx, dy, dz] of D) see(x + dx, y + dy, z + dz);
+    }
+    for (let z = z0; z <= z1; z++) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (cells.has(key(x, y, z)) || sink.has(x, y, z) || outside.has(key(x, y, z))) continue;
+      let src = null;
+      for (const [dx, dy, dz] of D) {
+        src = cells.get(key(x + dx, y + dy, z + dz));
+        if (src) break;
+      }
+      if (!src) continue;
+      sink.put(x, y, z, [src.c[0], src.c[1], src.c[2]], src.mat);
+    }
+  }
+
   function build(worldX, worldZ, biome, groundHeight) {
     if (!Number.isFinite(groundHeight) || !P() || !W()) return [];
     const ax = worldX | 0, az = worldZ | 0;
@@ -738,6 +816,14 @@
       case "fallen": fallen(painter, 0, 0, base, width, temperature, humidity); break;
       default: oak(painter, 0, 0, base, width, height, temperature, humidity); break;
     }
+    // The displaced surface is a solid ellipsoid plus an outward rag
+    // (leafInside). The rag is not convex: adjacent columns shift by different
+    // amounts and leave leaf/air/leaf windows, and a few fully enclosed air
+    // cells. Fill those. A cell with wood on it is left alone (the trunk, and
+    // the hollow of a fallen log, are not canopy). LandmarkBuilder.cpp:382
+    // keeps every cell that passes the ellipsoid test; this only adds the
+    // cells the voxel grid knocked out of that solid.
+    closeCanopy(sink);
     const out = sink.list();
     out.species = species;
     out.width = width;

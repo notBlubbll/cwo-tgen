@@ -534,6 +534,23 @@ function buildChunkMesh(cx, cz) {
     }
     const msGrid = performance.now() - t0;
 
+    // The mesher reads a 4-voxel skirt (voxelmesher025.js:138-143) and clamps a
+    // neighbour taller than 32 to a full segment, so the SHORT side of a cliff
+    // emits no riser. The tall side only emits the riser for voxels that exist
+    // in its own bake. Each bake rebases to its own minH, so when that floor
+    // sits above the neighbour's surface the riser voxels are in neither mesh
+    // (synthetic border 130→140: 216 missing wall faces; a shared floor: 0).
+    // Drop the floor to the skirt. placeBake still shifts by (baseY - yRef),
+    // so column tops stay on the shared scene height.
+    const APRON = 4;
+    for (let j = -APRON; j < N + APRON; j++) {
+      for (let i = -APRON; i < N + APRON; i++) {
+        if (i >= 0 && i < N && j >= 0 && j < N) continue;
+        const sh = Math.round(T.heightRaw(ox + i, oz + j));
+        if (sh < minH) minH = sh;
+      }
+    }
+
     // Re-base Y to the zone's own lowest voxel so the mesh sits near scene y=0 —
     // purely a viewer convenience, does not affect any generation math above.
     // MINUS ONE (2026-12-06 fidelity fix): the provider height is
@@ -696,6 +713,17 @@ const occ = new Set();
       // cross (a frame of posts), which is the dark-brown trestle.
       const gi = Math.min(N - 1, ti + 8), gj = Math.min(N - 1, tj + 8); // exact tile centre, pitch-1 grid
       const groundH = H[gj * N + gi];
+      // 2019 zoneBuildingType will not grow a landmark here (World.cpp:6256-6265,
+      // the same three tests on the boulder arm at World.cpp:6211-6218):
+      //   ground < 1, street > 0.5 (BlockPath), valleyWater > 0.5 (the flooded
+      //   column, Zone.cpp:2040 ChannelThreshold — decide() WATER/WET).
+      // PlaceBeach only scales density by 0.6 (World.cpp:6247-6248); it is not
+      // a ban, so a dry beach still gets a tree. The class-0xe stamp does not
+      // apply any of these, which is how a trunk was standing in the river.
+      if (window.World2019) {
+        const info = window.World2019.surfaceInfo(ox + i, oz + j);
+        if (info && (info.level < 1 || info.street > 0.5 || info.river > 0.5)) continue;
+      }
       const shape = !window.Trees2019 ? []
         : (f.kind === "rock"
           ? window.Trees2019.boulder(ox + i, oz + j, groundH)
