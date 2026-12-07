@@ -732,10 +732,12 @@ function buildChunkMesh(cx, cz) {
       }
     }
 
-    // FEATURE OBJECTS — 2019 landmark trees (trees2019.js = LandmarkBuilder:
-    // BlockTree trunk discs + BlockLeaves noise-displaced ellipsoids, species by
-    // World.cpp:6267 zoneBuildingType). Class 0xe feature tiles are the spawn
-    // markers; the anchor is the tile centre.
+    // FEATURE OBJECTS. Class 0xe feature tiles are the spawn markers; the anchor
+    // is the tile centre. Species and size come from the POI placer's bytes on
+    // that tile (tileRec.species = cell[0xe], tileRec.sizeByte = cell[8]), not
+    // from the 2019 climate guess. A tile the placer did not stamp keeps the
+    // climate fallback inside Trees2019.build. Rocks are the 0.2.5 dome
+    // (rocks025.js = FUN_18036c220), not the 2019 boulder.
     // organic025.js stays loaded but is NOT called here. Its class 0x1f
     // (FUN_1800e5ea0) is a 3-voxel-thick Leaves hedge around a forest-plot rim,
     // and with b11 = 0 it only drew the hedge's near corner — the "trees" that
@@ -757,11 +759,12 @@ const occ = new Set();
       const tkey = f.tx + "," + f.tz;
       if (seenTiles.has(tkey)) continue; // defensive: never stamp the same tile twice
       seenTiles.add(tkey);
-      // 2019 LandmarkBuilder (trees2019.js), not the 0.2.5 hedge and not the
-      // class-0x1e shrine cross. featureAt's "rock" is a viewer cA split
-      // (tgen.js), not cell class 0x1e. Zone.cpp:6356 draws that landmark as
-      // CaveBuilder::raiseBoulder; Organic025.shapeRock is the settlement
-      // cross (a frame of posts), which is the dark-brown trestle.
+      // Trees: 2019 LandmarkBuilder shapes (trees2019.js), fed the placer's
+      // species byte. Rocks: the 0.2.5 flat-bottom dome (rocks025.js =
+      // FUN_18036c220, material 6), not CaveBuilder::raiseBoulder and not the
+      // class-0x1e shrine cross. featureAt's "rock" is still the viewer cA
+      // split (tgen.js) — the placer's own rock kinds are 8/9/11, which the
+      // section generator draws through the same walker.
       const gi = Math.min(N - 1, ti + 8), gj = Math.min(N - 1, tj + 8); // exact tile centre, pitch-1 grid
       const groundH = H[gj * N + gi];
       // 2019 zoneBuildingType will not grow a landmark here (World.cpp:6256-6265,
@@ -775,10 +778,30 @@ const occ = new Set();
         const info = window.World2019.surfaceInfo(ox + i, oz + j);
         if (info && (info.level < 1 || info.street > 0.5 || info.river > 0.5)) continue;
       }
-      const shape = !window.Trees2019 ? []
-        : (f.kind === "rock"
-          ? window.Trees2019.boulder(ox + i, oz + j, groundH)
-          : window.Trees2019.build(ox + i, oz + j, f.kind, groundH));
+      // cell[0xe] → species (cwo-tree-gen-025-function-2026-12-07.md §1):
+      //   1, 2 → oak (FUN_18048a380)   3 → evergreen (FUN_18048efc0)
+      //   4 → birch (FUN_18048e160)    5 → palm (FUN_18048cae0)
+      //   6 → jungle (FUN_18048c030)
+      // cell[8] (tileRec.sizeByte, 4..29) feeds the width/height rolls. The
+      // two-roll mapping inside Trees2019.build is tagged INFERRED there.
+      // A 0xe tile the placer left unstamped (species 0) keeps the climate
+      // fallback, so a feature marker never draws nothing.
+      const SPECIES = { 1: "oak", 2: "oak", 3: "evergreen", 4: "birch", 5: "palm", 6: "jungle" };
+      const rec = T.tileRec(f.tx, f.tz);
+      const treeOpts = rec.species ? { species: SPECIES[rec.species], size: rec.sizeByte } : null;
+      // Kind 9 (the cA<"rock" split's target). Rocks025.place recomputes the
+      // variant byte itself — mix(hsalt(cell, 0x1acd3def)) % 13 + 8, the lottery
+      // hit's own formula (rocks025.js place(), umod(hV, 13) + 8) — so the cell's sizeByte is not
+      // passed. INFERRED: a density-forced kind 9 uses (mix % 18) + 2 instead
+      // (poi-placer findings, forced kind 9), which this does not reproduce.
+      let shape;
+      if (f.kind === "rock") {
+        shape = window.Rocks025
+          ? window.Rocks025.build(f.tx, f.tz, 9, groundH)
+          : (window.Trees2019 ? window.Trees2019.boulder(ox + i, oz + j, groundH) : []);
+      } else {
+        shape = window.Trees2019 ? window.Trees2019.build(ox + i, oz + j, f.kind, groundH, treeOpts) : [];
+      }
       featVoxCount += shape.length;
       for (const v of shape) {
         // Both Trees2019 builders return offsets from the tile CENTRE.

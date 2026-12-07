@@ -14,8 +14,10 @@
  * See .opencode-findings/cwo-tree-ground-truth-2026-12-07.md.
  *
  * Placement: the viewer still decides WHICH tiles get a landmark (class 0xe
- * feature tiles). Species, size and the voxel recipe are the 2019 ones.
- * Climate comes from World2019.sampleAt (the ported BiomeSample).
+ * feature tiles). The voxel recipe is the 2019 one. Species and size are the
+ * 0.2.5 placer bytes when the caller passes them (app.js); with neither set,
+ * species falls back to the 2019 climate gates and size to townSizeC/D.
+ * Climate (colour only) comes from World2019.sampleAt.
  *
  * OPEN: LandmarkBuilder::srand(fastRandom(cell)%10000000) then libc rand()
  * (Zone.cpp:6270). MSVCRT rand() is not reproduced. Angles, clump jitter,
@@ -660,16 +662,39 @@
     ovalLeaves(p, x + (width / 2 | 0), y, base + (radius | 0), leafR, leafR, temperature < SNOW_LINE);
   }
 
-  /**
-   * build(worldX, worldZ, biome, groundHeight) -> [{x, y, z, c:[r,g,b], mat}]
-   *
-   * worldX/worldZ: the tile-centre anchor in world voxels (the viewer's
-   * cell-centre stamp). biome is accepted and ignored — species comes from
-   * the 2019 climate at that point, not the viewer's height band.
-   * groundHeight: viewer raw height (sea = 500). Returned z is relative to
-   * it, matching Organic025.build's contract (app.js adds groundH - baseY).
-   * Returned x/y are offsets from the anchor.
-   */
+   /**
+    * build(worldX, worldZ, biome, groundHeight, opts) -> [{x, y, z, c:[r,g,b], mat}]
+    *
+    * worldX/worldZ: the tile-centre anchor in world voxels (the viewer's
+    * cell-centre stamp). biome is accepted and ignored.
+    * groundHeight: viewer raw height (sea = 500). Returned z is relative to
+    * it, matching Organic025.build's contract (app.js adds groundH - baseY).
+    * Returned x/y are offsets from the anchor.
+    *
+    * opts.species: the placer's cell[0xe] (tileRec.species), already mapped by
+    * the caller — 1/2 oak, 3 evergreen, 4 birch, 5 palm, 6 jungle
+    * (.opencode-findings/cwo-tree-gen-025-function-2026-12-07.md §1,
+    * FUN_18048a380 / 18048efc0 / 18048e160 / 18048cae0 / 18048c030). Absent →
+    * the 2019 climate gates (pickSpecies). opts.size: the placer's cell[8]
+    * (tileRec.sizeByte, 4..29). Absent → townSizeC/D.
+    *
+    * Width/height from that one byte is INFERRED. The 2019 builders take two
+    * rolls (townSizeD = width 20..29, townSizeC = height 12..21) and the 0.2.5
+    * builders consume the byte twice with different roles (oak/birch/jungle:
+    * FUN_180488440's stack count is cell[8] while the radius comes from
+    * param_7 = trunc(cell[8]*0.5 + roll%7 + 10); palm height is trunc(cell[8]*1.2),
+    * evergreen height is trunc(param_7*1.5 + cell[8]) — tree-gen findings §2-3).
+    * Fed straight in, cell[8] 8..23 makes every trunk radius max(1, 0.1*byte) = 1
+    * and every canopy a couple of voxels, which is not either recipe. Mapping:
+    *   width  = sizeByte            (the radius/spread roll, townSizeD's slot)
+    *   height = trunc(sizeByte*0.5) + (h3%7) + 10
+    * where h3 is the dispatcher's size roll
+    * (tree-gen findings §2, salt 0x2206e214, `% 7` via 0x24924925). For the
+    * rare sizes 8..23 that is 14..28, against townSizeC's 12..21. Palm and
+    * evergreen then re-derive their own column height from `height`
+    * (palm *1.2, evergreen halfWidth*1.5+H), so the placer's cell[8] still
+    * reaches the size the silhouettes scale with.
+    */
   // World.cpp:5245 rockColor, the temperature branch only. Undead and firelands
   // are not threaded through (same omission as groundColors above).
   function rockColor(x, y, z, temperature) {
@@ -793,7 +818,18 @@
     }
   }
 
-  function build(worldX, worldZ, biome, groundHeight) {
+   // The dispatcher's size mix (tree-gen findings §2, 0x1804d9020-0x1804d906c).
+   // h = ((s>>>13 ^ s) * 0x4bf19f61) >>> 16 ^ itself; then h % 7.
+   function sizeRoll(cellX, cellZ) {
+     let s = (Math.imul(cellZ | 0, 0x27d4eb2f) + (Math.imul(cellX | 0, 0x165667b1) + 0x2206e214)) >>> 0;
+     let h = Math.imul((s >>> 13) ^ s, 0x4bf19f61) >>> 0;
+     h = ((h >>> 16) ^ h) >>> 0;
+     // h - 7*floor(h/7). The binary does this with the 0x24924925 multiply
+     // (tree-gen findings §2); on a u32 that product's remainder is h % 7.
+     return h % 7;
+   }
+
+   function build(worldX, worldZ, biome, groundHeight, opts) {
     if (!Number.isFinite(groundHeight) || !P() || !W()) return [];
     const ax = worldX | 0, az = worldZ | 0;
     const sample = W().sampleAt(ax, az);
@@ -801,9 +837,18 @@
     // 2019 level is sea-relative; the viewer adds SEA (500). World.cpp:6256.
     const ground = groundHeight - 500;
     const zx = Math.floor(ax / 16), zy = Math.floor(az / 16);
-    const species = pickSpecies(zx, zy, ax, az, temperature, humidity, ground);
-    let width = townSizeD(zx, zy);
-    let height = townSizeC(zx, zy);
+    const named = opts && opts.species;
+    const species = named || pickSpecies(zx, zy, ax, az, temperature, humidity, ground);
+    const sizeByte = opts && Number.isFinite(opts.size) ? (opts.size | 0) : 0;
+    let width, height;
+    if (sizeByte > 0) {
+      // INFERRED — see the comment above build(). One placer byte, two inputs.
+      width = sizeByte;
+      height = (sizeByte * 0.5 + sizeRoll(zx, zy) + 10) | 0;
+    } else {
+      width = townSizeD(zx, zy);
+      height = townSizeC(zx, zy);
+    }
     const sink = new Sink();
     const painter = new Painter(sink);
     const base = 0; // z is relative to groundHeight; the game adds +1 (Zone.cpp:6272)

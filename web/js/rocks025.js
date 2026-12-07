@@ -75,6 +75,13 @@
 
   function add32(a, b) { return (a + b) | 0; }
 
+  // The dispatcher's mixes are u32. JS `%` keeps the dividend's sign, and
+  // `mix` returns an int32 (the final `^`), so a hash with the high bit set
+  // made `hV % 13` negative and `ry` land on 0 — the dome test then rejects
+  // the whole cell (insideCapped, ry < 1). The binary's remainder is
+  // unsigned (0x24924925 multiply). This is that remainder, not a new formula.
+  function umod(n, m) { return (n >>> 0) % m; }
+
   // Centre + radii. Asm 0x1804d87df..0x1804d8812 (salts) and the kind-9 body.
   function place(cellX, cellZ, kind) {
     const x = cellX | 0;
@@ -85,15 +92,19 @@
     const hX = mix(add32(add32(xk, 0xbbb20554), zk)); // [rbp+0x17c0]
     const hR = mix(add32(add32(xk, 0x865a8b2a), zk)); // [rbp+0x17c8]
     // (cell<<4)|5. Low nibble of cell<<4 is 0, so OR 5 == +5 (0x1804d87f4).
-    const cx = ((x << 4) + 5) + (hX % 6);
-    const cz = ((z << 4) + 5) + (hZ % 6);
+    // `<<` is an int32 shift: cell >= 2^27 (the survey world, tile ~
+    // 1.34e8) wraps and the dome lands 2^32 voxels from the tile the mesher
+    // anchors to, because that anchor is the exact product (cell*16+8).
+    // `* 16` is the same bits wherever the shift does not wrap.
+    const cx = (x * 16 + 5) + umod(hX, 6);
+    const cz = (z * 16 + 5) + umod(hZ, 6);
     let rx;
-    if (kind === 9) rx = (hR % 7) + 8;             // 0x1804d8c9c `add ecx, 8`
-    else if (kind === 11) rx = (((hR % 7) + 5) * 3) >>> 2; // 0x1804d8a44 cmov
-    else rx = (hR % 7) + 5;                        // kind 8
+    if (kind === 9) rx = umod(hR, 7) + 8;             // 0x1804d8c9c `add ecx, 8`
+    else if (kind === 11) rx = ((umod(hR, 7) + 5) * 3) >>> 2; // 0x1804d8a44 cmov
+    else rx = umod(hR, 7) + 5;                        // kind 8
     // Variant byte. Lottery hit, not the density-forced formula. See header.
     const hV = mix(add32(add32(xk, Math.imul(z, 0x27d4eb2f)), 0x1acd3def));
-    const ry = kind === 11 ? (hV % 6) + 4 : (hV % 13) + 8;
+    const ry = kind === 11 ? umod(hV, 6) + 4 : umod(hV, 13) + 8;
     return { cx: cx, cz: cz, rx: rx, rz: rx, ry: ry };
   }
 
