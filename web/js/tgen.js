@@ -25,7 +25,13 @@
  *   FUN_180116f90  9-neighbour gate: per-neighbor hash + mod-3 residue test + validity.
  *   FUN_1802012e0  3x3 neighbourhood of base-tile samples (site context).
  *   FUN_18022f120  tile+POI dispatcher: class 0xd (or force flag) -> FUN_18022f2d0 POI
- *                  placer, else FUN_180237280 ordinary filler.
+ *                  placer, else FUN_180237280 (which also calls the placer).
+ *   FUN_18022f2d0  POI placer, merged 2026-12-07: per-cell blend (LEVEL′/+0x0c/+0x0d),
+ *                  density leaves FUN_1802394a0 / FUN_180239f70, and the Phase-7 kind
+ *                  lottery. Exposed on tileRec as poiKind/species/sizeByte/levelPrime/
+ *                  blendC/blendD/score. Halo spacing and the +0x13 simplex are OPEN
+ *                  (both legal shape bytes 1 and 4 pass the gate, so that split does
+ *                  not change who wins).
  *
  * All world coordinates are in "world units" (1 unit = 1 in-game voxel's footprint
  * at the finest LOD); FUN_180114f70 operates on 16x16-voxel TILE indices. Heights are
@@ -204,7 +210,7 @@
     let row = TRC.get(tx);
     if (row === undefined) { row = new Map(); TRC.set(tx, row); }
     let r = row.get(tz);
-    if (r !== undefined) return r;
+    if (r !== undefined) return finishTile(r, tx, tz);
 
     // Stage A — positional warp (FUN_180114f70, 0.25-freq pair). In the binary this
     // is packed: (sat_lo & ~3) | ((sat_hi>>2) & 0x3fffffff) << 32.
@@ -227,7 +233,7 @@
         r = { wx: w.lo, wz: w.hi, h, k, cA, cB, cls, typ: 0, tag: 0, i5: 0, b6: 0, b13: 0, flags, dens: 0 };
         if (row.size > 4000) row.clear();
         row.set(tz, r);
-        return r;
+        return finishTile(r, tx, tz);
       }
       // 9-CELL GATE PASSED: shallow/river-crossing relabel. Coordinates revert to RAW
       // (px | pz<<32), h := 575 (0x440fc000), then the %5 water-shape split. Live-DLL
@@ -245,7 +251,7 @@
       r = { wx: tx, wz: tz, h, k, cA, cB, cls, typ: 0, tag: 0, i5: 0, b6: 0, b13: 0, flags, dens: 0 };
       if (row.size > 4000) row.clear();
       row.set(tz, r);
-      return r;
+      return finishTile(r, tx, tz);
     }
 
     // LAND PATH: %20 split hashed over the WARPED coords
@@ -318,7 +324,7 @@
     };
     if (row.size > 4000) row.clear();
     row.set(tz, r);
-    return r;
+    return finishTile(r, tx, tz);
   }
 
   // ---- FUN_180117220: lowground predicate — exactly FUN_180114f70's height formula,
@@ -603,6 +609,333 @@
     return 4;
   }
 
+  // ---- FUN_18022f2d0 POI placer (merged 2026-12-07) ---------------------------
+  // One 64×64 cell block per area. Area index (px,pz) = floor(tile/64); the cell at
+  // local (col,row) is world tile (px<<6)|col  (FUN_18022f2d0.c:377 `uVar30 = param_2<<6`,
+  // :397 `uVar35 = uVar30|col`, :440 `uVar70 = uVar29|row`). The 3×3 context is the nine
+  // FUN_180114f70 records at (px+dx,pz+dz) — FUN_1802012e0, M1 closed
+  // (cwo-placer-layer-blend-2026-12-06.md §A.1). Scan order is outer col, inner row,
+  // idx = row*64+col (same findings §5; decompile :436 `lVar58*0x40+lVar48`).
+  //
+  // Tree builders read the placer's kind byte as cell[0xe] and the variant as cell[8]
+  // (alias base = record+6, so alias+0xe = record+0x14 and alias+8 = record+0x0e —
+  // cwo-tree-gen-025-function-2026-12-07.md §1 vs poiplacer-spec §2.2). species is the
+  // kind when it is in 1..6 (the builders' switch); sizeByte is the variant.
+  const AREAS = new Map();
+  let placing = 0;
+
+  function mixGR(seed) {
+    // FUN_18022f2d0.c:2904-2906 / :3026-3028. Final shift is 15, not mix3's 16.
+    seed >>>= 0;
+    let t = Math.imul((seed >>> 16) ^ seed ^ 0x3d, 9) >>> 0;
+    t = Math.imul((t >>> 4) ^ t, 0x27d4eb2d) >>> 0;
+    return ((t >>> 15) ^ t) >>> 0;
+  }
+  function mixGRx(seed) {
+    // the one 4th stage, :2906: `* -0x3d70a3d7` = * 0xc28f5c29
+    return Math.imul(mixGR(seed), 0xc28f5c29) >>> 0;
+  }
+  function ror32(x) {
+    x >>>= 0;
+    return ((x >>> 1) | (x << 31)) >>> 0;
+  }
+  function hsalt(px, pz, salt) {
+    return (Math.imul(px | 0, 0x165667b1) + Math.imul(pz | 0, 0x27d4eb2f) + (salt >>> 0)) >>> 0;
+  }
+  function isMod3Zero(x) {
+    // :2941 `(h * -0x55555555) < 0x55555556`; -0x55555555 = 0xaaaaaaab.
+    // `<= 0x55555555` and `< 0x55555556` agree on every u32 (poiplacer-spec §3.0).
+    return (Math.imul(x | 0, 0xaaaaaaab) >>> 0) <= 0x55555555;
+  }
+  function bandOverlap(p, lo, hi) {
+    // max(0, min(p+32, hi) - max(p-32, lo)); extents DAT_180513368/370 = ±32
+    return Math.max(0, Math.min(p + 32, hi) - Math.max(p - 32, lo));
+  }
+  // Warp shared by FUN_1802390b0 (via FUN_180201fe0), FUN_1802394a0 and FUN_180239f70.
+  // out = (q - ctx*64) + 16*noise  (biome findings §4 :117-118; DAT_1804fcad8 = 16,
+  // DAT_180512ef8 = 0.0625, offsets 70843/68984 and 48083/666444).
+  function warpedProbe(ax, az, qa, qb) {
+    const nx = noise70(qa * 0.0625 + 70843, qb * 0.0625 + 68984);
+    const nz = noise70(qa * 0.0625 + 48083, qb * 0.0625 + 666444);
+    return { x: (qa - ax * 64) + nx * 16, z: (qb - az * 64) + nz * 16 };
+  }
+  // 3×3 coverage. The published M2 note says "6 cells" (dz ≤ 0); the do-while in
+  // FUN_1802394a0.condensed.c:153/446 runs lVar10 = 0,1,2 (body executes when lVar10
+  // becomes 2) and the class index is `lVar12*0x18 + lVar10*8 + 4` (:428), i.e. all
+  // nine ctx slots. Same loop shape in FUN_180239f70.condensed.c:151/435. Nine cells.
+  function cover9(ax, az, probe, acc) {
+    for (let ix = 0; ix < 3; ix++) {
+      const ovx = bandOverlap(probe.x, ix * 64 - 64, ix * 64);
+      if (ovx <= 0) continue;
+      for (let iz = 0; iz < 3; iz++) {
+        const ovz = bandOverlap(probe.z, iz * 64 - 64, iz * 64);
+        if (ovz <= 0) continue;
+        const w = (ovx * ovz / 4096) * (ovx * ovz / 4096); // DAT_180512f40 = 1/4096, then squared
+        if (!(w > 0)) continue;
+        acc(ix - 1, iz - 1, w);
+      }
+    }
+  }
+  // FUN_1802390b0 — detail sampler. LEVEL = avgH + 100*(m^3 - m), m = clamp01(feat/tot)
+  // (FUN_1802390b0.c:361-405; DAT_1804fe550 = 10, DAT_1804fbfc8 = 3, DAT_1804fe704 = 100).
+  function sampleField(ax, az, qa, qb) {
+    const probe = warpedProbe(ax, az, qa, qb);
+    let sumW = 0, featW = 0, h1 = 0, a1 = 0, b1 = 0;
+    cover9(ax, az, probe, (dx, dz, w) => {
+      const r = tileRec(ax + dx, az + dz);
+      if (r.k === 0x0e) featW += w;
+      h1 += w * r.h; a1 += w * r.cA; b1 += w * r.cB; sumW += w;
+    });
+    if (!(sumW > 0)) return { height: 10, chA: 0, chB: 0 };
+    const m = Math.min(1, Math.max(0, featW / sumW));
+    return { height: h1 / sumW + 100 * (m * m * m - m), chA: a1 / sumW, chB: b1 / sumW };
+  }
+  // FUN_1802394a0 — density / "river" score.
+  // 2*clamp01(feat/tot)^3 + classMix, classMix weights {0x06→1, 0x13→0.65, 0x01→0.1}
+  // (FUN_1802394a0.condensed.c:428-455; DAT_1804feeb8 = 0.65, DAT_1804fe518 = 0.1).
+  function riverScore(ax, az, qa, qb) {
+    const probe = warpedProbe(ax, az, qa, qb);
+    let tot = 0, acc = 0, feat = 0;
+    cover9(ax, az, probe, (dx, dz, w) => {
+      const cls = tileRec(ax + dx, az + dz).k & 0xff;
+      if (cls === 0x06) acc += w;
+      else if (cls === 0x13) acc += w * 0.65;
+      else if (cls === 0x01) acc += w * 0.1;
+      if (cls === 0x0e) feat += w;
+      tot += w;
+    });
+    if (!(tot > 0)) return 0;
+    const m = Math.min(1, Math.max(0, feat / tot));
+    return 2 * m * m * m + acc / tot;
+  }
+  // FUN_180239f70 — feature scalar = clamp01(1.5*(gateHits/tot) - 0.3).
+  // Gate mask 0x48624, and the class must be < 0x13 (FUN_180239f70.condensed.c:429-443).
+  // DAT_1804fe5d4 = 1.5, DAT_1804febe0 = -0.3 (rdata, this merge).
+  const GATE_MASK = 0x48624;
+  function featureScalar(ax, az, qa, qb) {
+    const probe = warpedProbe(ax, az, qa, qb);
+    let tot = 0, gate = 0;
+    cover9(ax, az, probe, (dx, dz, w) => {
+      const cls = tileRec(ax + dx, az + dz).k & 0xff;
+      tot += w;
+      if (cls < 0x13 && ((GATE_MASK >>> cls) & 1) !== 0) gate += w;
+    });
+    if (!(tot > 0)) return 0;
+    return Math.min(1, Math.max(0, (gate / tot) * 1.5 - 0.3));
+  }
+  function u8trunc(v) {
+    // (char)(int)v — toward-zero, then low 8 bits (blend findings §3 writes 2/3).
+    if (!Number.isFinite(v)) return 0;
+    return Math.trunc(v) & 0xff;
+  }
+  // Rare-ticket cascade, entered at LAB_1802343c0 (:2908) with local_300 already
+  // advanced. Returns the counter to keep. Kind lands at record +0x14 (puVar63[7]);
+  // the size/variant at +0x0e (puVar63[4], :2996) — that is the tree size byte,
+  // including species 1/3/4/5/6 (the tree-gen note's OPEN on cell[8] for those arms).
+  function rareCascade(counter, cell, col, row, absX, absZ, feat) {
+    const lane0 = cell.blendC / 255;
+    const lane1 = cell.blendD / 255;
+    const b0 = lane0 > 0.8; // DAT_1804fbfd4 = 0.8, vcmpps imm 1 = LT (:2921)
+    const b1 = lane1 > 0.8;
+    let c = counter >>> 0;
+    let kind;
+    if (b0 && b1) {
+      // :2927-2933. mixGR of the already-advanced counter; parity → 6 or 5.
+      kind = 6 - (mixGR(c) & 1);
+      c = (c + 1) >>> 0;
+    } else if (!b0 || lane1 >= 0.2) {
+      // :2937 `(!bit0) || (DAT_1804fe760=0.2 <= lane1)`
+      if (lane0 > 0.75) {
+        // :2938-2942. isMod3Zero → 5 else 1.
+        kind = isMod3Zero(mixGR(c)) ? 5 : 1;
+        c = (c + 1) >>> 0;
+      } else {
+        // :2944-2986. Two simplex samples at the LOCAL col/row (dVar6/dVar14 are
+        // built from `(int)col` / `(int)row` at :1855-1856 and :2944).
+        const n2 = noise70(col * 0.05 + 78743, row * 0.05 + 677637);       // fVar86, DAT_180501b68=0.05, DAT_180513308/330
+        const n1 = noise70(col * 0.01 + 2009393, row * 0.01 + 10010020);    // auVar201, DAT_1804ff050=0.01, DAT_180513300/328
+        const h = mixGR(c);
+        if (n2 <= 0.5) {                                                     // DAT_1804fb6e8
+          if (n1 <= 0.2) {                                                   // auVar176 = DAT_1804fe760
+            const k7 = h & 7;
+            kind = k7 === 2 ? 4 : 1;                                         // :2963-2965 `(k==2)*3+1`
+            if (k7 === 1) kind = 3;                                          // :2972-2973, cVar28 = 3 in this arm
+          } else {
+            const k10 = h % 10;
+            kind = (k10 === 2 ? 1 : 0) + 3;                                  // :2969-2970
+            if (k10 === 1) kind = 1;
+          }
+        } else {
+          const k10 = h % 10;
+          kind = 4 - (k10 === 2 ? 1 : 0);                                    // :2980
+          if (k10 === 1) kind = 1;
+        }
+        c = (c + 1) >>> 0;
+      }
+    } else {
+      kind = 5;                                                              // :2989, counter NOT bumped again
+    }
+    // :2992-2996. size = trunc(feat*8 + ((mix3 & 7) | 8)). DAT_1804fe5f0 = 8.
+    const hv = mix3(hsalt(absX, absZ, 0x1acd3def));
+    cell.poiKind = kind;
+    cell.sizeByte = Math.trunc(feat * 8 + ((hv & 7) | 8)) & 0xff;
+    return c;
+  }
+  // Border entry hashes the current counter; an interior MISS passes counter+1
+  // (decompile :2896 vs :3031, both join at :2896).
+  function rareFrom(u49, cell, col, row, absX, absZ, feat) {
+    u49 >>>= 0;
+    const h = mixGRx(u49);                                                   // :2904-2906
+    if (ror32(h) < 0x051eb852) {                                             // :2907, ~2.00% of u32
+      return rareCascade((u49 + 1) >>> 0, cell, col, row, absX, absZ, feat);
+    }
+    let c = (u49 + 2) >>> 0;                                                 // :2999
+    const h2 = mixGR((u49 + 1) >>> 0);                                       // :3000-3002
+    if ((h2 & 1) === 0) {
+      // :3004-3019. Threshold is feat*-1.4+0.75, NOT 8*-1.4 (auVar179 holds
+      // FUN_180239f70; DAT_180513320 = -1.4, DAT_1804fe5a0 = 0.75, DAT_1804fb5c8 = 0.5).
+      const nA = noise70(absX * 0.1 + 23123, absZ * 0.1 + 8213);             // dVar5=:1853 DAT_1805132f0=23123; +8213 = DAT_180513310
+      const nB = noise70(absX * 3 + 70832, absZ * 3 + 487202);               // dVar87=:1854 DAT_180501ee8=3, DAT_1805132f8=70832; DAT_180513318=487202
+      if ((feat * -1.4 + 0.75) < (nA + nB * 0.5)) {
+        return rareCascade(c, cell, col, row, absX, absZ, feat);
+      }
+    }
+    return c;
+  }
+
+  function buildArea(ax, az) {
+    const cells = new Array(4096);
+    let carry = 0.5; // DAT_1804fb6e8, :394. Published spec: carry ← avgB, no reset
+    // (blend findings §3/§5). The decompile ALSO stores fVar134 later (:1005, :1714,
+    // :1732 = 0.5 on some tails) — those tails are the OPEN halo/simplex body, not
+    // reproduced here, so the chain follows the published blend formula.
+    for (let col = 0; col < 64; col++) {
+      const absX = (ax << 6) | col;
+      for (let row = 0; row < 64; row++) {
+        const absZ = (az << 6) | row;
+        const s = sampleField(ax, az, absX, absZ);
+        const levelF = s.height;
+        // Write 1 — +0x06 LEVEL′ (:443-450). Sentinel only if levelF >= 65535
+        // (DAT_180502364); terrain heights never get there.
+        let levelPrime = levelF < 65535 ? Math.trunc(carry + Math.max(0, levelF)) : 0xffff;
+        if (levelPrime < 0) levelPrime = 0;
+        if (levelPrime > 0xffff) levelPrime = 0xffff;
+        // Writes 2/3 — +0x0c / +0x0d (:452-462). >1 → 0xFF (DAT_18051327c = 255.5).
+        const blendC = s.chA <= 1 ? u8trunc(carry + 255 * Math.max(0, s.chA)) : 0xff;
+        const blendD = s.chB <= 1 ? u8trunc(carry + 255 * Math.max(0, s.chB)) : 0xff;
+        // +0x1a bits 6/7: sampler pads are 0, so 0.1 < 0 never fires (:463-468).
+        const cell = {
+          poiKind: 0, species: 0, sizeByte: 0,
+          levelPrime, blendC, blendD, score: 0,
+        };
+        // Consumer A — river carves LEVEL′ (:764-776). Snap is
+        // `((mix3 % 3) + base) / 3 * 3`. t = max(0, delta) is the findings' INFERRED read.
+        const qA = (Math.trunc((mix3(hsalt(absX, absZ, 0x62e63861)) % 3 + absX) / 3) * 3) | 0;
+        const qB = (Math.trunc((mix3(hsalt(absX, absZ, 0xdf52d03e)) % 3 + absZ) / 3) * 3) | 0;
+        const rv = riverScore(ax, az, qA, qB);
+        if (rv > 0) {
+          const delta = (rv - 1.75) * 4;                                     // DAT_180513298, DAT_1804fe5dc
+          const t = Math.max(0, delta);
+          const g = noise70(qA * 0.3 + 823, qB * 0.3 + 90084) * 0.5 + 0.5;   // :779-784, DAT_1805132a0/a8/b0
+          const add = delta * ((1 - t) * g + t);
+          let lp = levelPrime + Math.trunc(add);
+          if (lp < 0) lp = 0;
+          if (lp > 0xffff) lp = 0xffff;
+          cell.levelPrime = lp;
+        }
+        cells[row * 64 + col] = cell;
+        carry = s.chB;                                                       // :471
+      }
+    }
+
+    // Phase 6/7 — shared counter, then the lottery (:1833-3058).
+    // Area class at record-array +4 is the FUN_180114f70 class of (px,pz)
+    // (FUN_18022f120.c:38-40 writes it; placer :2863 tests == 0x0f → thresh 0x200).
+    const areaClass = tileRec(ax, az).k & 0xff;
+    const thresh = areaClass === 0x0f ? 0x200 : 500;
+    let counter = mix3(hsalt(ax, az, 0xc4dffe0a));                           // :1833-1835
+    for (let col = 0; col < 64; col++) {
+      const absX = (ax << 6) | col;
+      for (let row = 0; row < 64; row++) {
+        const absZ = (az << 6) | row;
+        const cell = cells[row * 64 + col];
+        // Shape byte stays in {1,4}: the +0x13 simplex (:567-569) only chooses
+        // between those two, and both pass. Halo shape=2 (:990-991) is OPEN, so
+        // this port does not exclude the candidate cells.
+        if (cell.levelPrime <= thresh || cell.poiKind !== 0) continue;
+        const feat = featureScalar(ax, az, absX, absZ);
+        let modulus = 400;                                                   // :2873-2876; bit7 of +0x1a never set → not 100
+        const dens = riverScore(ax, az, absX, absZ);
+        cell.score = dens;
+        if (dens > 0.25) {                                                   // DAT_1804fe530, :2878
+          modulus = 20;                                                      // :2883, unconditional
+          // |noise| < auVar176. auVar176 is DAT_1804fe760 = 0.2 at :1836 and is
+          // refreshed from itself at :2869; FUN_180239f70's return is kept in
+          // auVar179 and consumed by the rare size byte, not this compare.
+          // STRUCTURES_ENGINE.md:148 reads the threshold as FUN_180239f70 — that
+          // reading is NOT what the condensed decompile names. 0.2 used here.
+          const n = noise70(absX * 0.15, absZ * 0.15);                       // :1850 dVar175, :2879 dVar154, DAT_180513240=0.15
+          if (Math.abs(n) < 0.2) {
+            cell.poiKind = 9;                                                // :2885
+            cell.sizeByte = (mix3(hsalt(absX, absZ, 0x1acd3def)) % 18) + 2;  // :2886-2889
+          }
+        }
+        const border = row === 0 || row === 63 || col === 0 || col === 63;   // :2892
+        if (border) {
+          counter = rareFrom(counter, cell, col, row, absX, absZ, feat);
+        } else {
+          const h = mixGR(counter);                                          // :3026-3028
+          if ((h % modulus) !== 0) {
+            counter = rareFrom((counter + 1) >>> 0, cell, col, row, absX, absZ, feat); // :3030-3033
+          } else {
+            const c2 = (counter + 1) >>> 0;                                   // :3025, switch on (counter+1)&3
+            counter = c2;
+            const h2 = mix3(hsalt(absX, absZ, 0x1acd3def));                   // :3035-3037
+            let kind, variant;
+            switch (c2 & 3) {                                                 // :3039-3055
+              case 0: kind = 7;  variant = (h2 % 20) + 10; break;
+              case 1: kind = 8;  variant = (h2 % 13) + 8; break;
+              case 2: kind = 9;  variant = (h2 % 13) + 8; break;
+              default: kind = 11; variant = (h2 % 6) + 4; break;
+            }
+            cell.poiKind = kind;
+            cell.sizeByte = variant & 0xff;
+          }
+        }
+        cell.species = (cell.poiKind >= 1 && cell.poiKind <= 6) ? cell.poiKind : 0;
+      }
+    }
+    return cells;
+  }
+
+  function areaCells(ax, az) {
+    const key = ax + "," + az;
+    let g = AREAS.get(key);
+    if (g) return g;
+    if (AREAS.size > 32) AREAS.clear();
+    placing++;
+    try { g = buildArea(ax, az); }
+    finally { placing--; }
+    AREAS.set(key, g);
+    return g;
+  }
+  function finishTile(r, tx, tz) {
+    if (placing || r.poiKind !== undefined) return r;
+    const ax = Math.floor(tx / 64), az = Math.floor(tz / 64);
+    const col = tx - ax * 64, row = tz - az * 64;
+    const c = areaCells(ax, az)[row * 64 + col];
+    // Extended fields. Existing keys (h/k/cA/cB/cls/typ/tag/i5/b6/b13/flags/dens) untouched.
+    r.poiKind = c.poiKind;          // record +0x14, the POI kind (0 = none)
+    r.species = c.species;          // cell[0xe] as the tree switch reads it: kind if ∈ 1..6 else 0
+    r.sizeByte = c.poiKind ? c.sizeByte : 0; // cell[8], record +0x0e variant
+    r.levelPrime = c.levelPrime;    // record +0x06 u16 LEVEL′
+    r.blendC = c.blendC;            // record +0x0c
+    r.blendD = c.blendD;            // record +0x0d
+    r.b14 = c.poiKind;              // +0x14 byte after the kind stamp (bits 6/7 clear for kinds 1..11)
+    r.score = c.score;              // FUN_1802394a0 return (0 when the cell never reached Phase 7)
+    return r;
+  }
+
   global.TGen = {
     SEA, CS: 576, SAMPLE0: -32,
     noise70, elevAt, zoneAt, tileRec, heightRaw, hqOf, quantY,
@@ -610,6 +943,6 @@
     biomeAt, BIOME_NAMES, CLASS_NAMES, isWaterClass,
     mix3, warpTile, macroHeightTile, nineCellGate, lowground,
     setFlatSites, featureAt, tileGround,
-    clearCaches() { ZC.clear(); TRC.clear(); HC.clear(); WC.clear(); },
+    clearCaches() { ZC.clear(); TRC.clear(); HC.clear(); WC.clear(); AREAS.clear(); },
   };
 })(window);
