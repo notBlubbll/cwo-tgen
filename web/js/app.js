@@ -531,6 +531,22 @@ function buildChunkMesh(cx, cz) {
         // village-flattened top fell at/below the bed (Zone.cpp:2040-2051);
         // both are flooded ground in the 2019 generator.
         if (dec.type === "WATER" || dec.type === "WET") floodMask[q] = 1;
+        // Snow caps are snowColor (200, 280, 400) — surfaceblock2019.js:240,
+        // World.cpp:5347; the >255 channels are a brighten (World.cpp:5346),
+        // not a cyan albedo. The pack below stores 0.5·c and solid.vert
+        // restores c/255, so G and B exceed 1 and clip while R stays at
+        // 200/255. The post tonemap keeps that hue and the cap presents as
+        // ~(170, 230, 229): light-cyan puddles on dry grass beside the path
+        // terraces. Live at zone (133,85), 2026-12-07 — raycast of the
+        // patches hit decide() type SNOW (temp 0.24, river 0, no water
+        // quad on those columns); the focused 64² chunk has 0 WATER/WET.
+        // Equalise to the peak so every restored channel clears 1 and the
+        // cap lands on white. Placement stays hasLyingSnow's; this is pack
+        // only.
+        if (dec.type === "SNOW") {
+          const peak = Math.max(sr, sg, sb);
+          sr = peak; sg = peak; sb = peak;
+        }
       } else {
         const layers = TM.columnLayers(wx, wz, hq).lanes;
         const d = TM.surfaceColour(wx, wz, hq, layers);
