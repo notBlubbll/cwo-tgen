@@ -689,20 +689,22 @@ const occ = new Set();
       const tkey = f.tx + "," + f.tz;
       if (seenTiles.has(tkey)) continue; // defensive: never stamp the same tile twice
       seenTiles.add(tkey);
-// 2019 LandmarkBuilder (trees2019.js), not the 0.2.5 hedge. Rocks have no
-      // 2019 tree recipe, so a rock-kind marker still takes the organic rock.
+      // 2019 LandmarkBuilder (trees2019.js), not the 0.2.5 hedge and not the
+      // class-0x1e shrine cross. featureAt's "rock" is a viewer cA split
+      // (tgen.js), not cell class 0x1e. Zone.cpp:6356 draws that landmark as
+      // CaveBuilder::raiseBoulder; Organic025.shapeRock is the settlement
+      // cross (a frame of posts), which is the dark-brown trestle.
       const gi = Math.min(N - 1, ti + 8), gj = Math.min(N - 1, tj + 8); // exact tile centre, pitch-1 grid
       const groundH = H[gj * N + gi];
-      const shape = (f.kind === "tree" && window.Trees2019)
-        ? window.Trees2019.build(ox + i, oz + j, f.kind, groundH)
-        : (window.Organic025 ? window.Organic025.build(f.tx, f.tz, f.kind, groundH) : []);
+      const shape = !window.Trees2019 ? []
+        : (f.kind === "rock"
+          ? window.Trees2019.boulder(ox + i, oz + j, groundH)
+          : window.Trees2019.build(ox + i, oz + j, f.kind, groundH));
       featVoxCount += shape.length;
       for (const v of shape) {
-        // Trees2019 returns offsets from the tile CENTRE (the anchor passed
-        // in). Organic025 returns offsets from the tile origin. A rock keeps
-        // the old placement; a tree is centred on the cell (i, j) = (ti+8, tj+8).
-        const lx = f.kind === "tree" ? i + v.x : ti + v.x;
-        const ly = f.kind === "tree" ? j + v.y : tj + v.y;
+        // Both Trees2019 builders return offsets from the tile CENTRE.
+        const lx = i + v.x;
+        const ly = j + v.y;
         const lz = (groundH - baseY) + v.z;
         raw.push([lx, ly, lz, v.c]);
         occ.add(okey(lx, ly, lz));
@@ -722,10 +724,7 @@ const occ = new Set();
           // dy -> scene Y. The old (dx, dz, -dy) sent top faces' normals
           // horizontal and side faces' normals vertical, so features lit as
           // under-lit shells (worst under the near-overhead sun of solid.vert).
-          // NOTE: this fixes LIGHTING only — the residual dark-brown read of
-          // tree-ring / shrine-cross feature tiles at distance is the engine's
-          // own FUN_180110d90 tint pair plus organic025.js's OPEN stand-in
-          // cell fields (u4/b11, :264-276), i.e. ported content, not a bug.
+          // Lighting only. Feature shapes are Trees2019 (trees and boulders).
           fNorms.push(dx, dz, dy);
           fColors.push(c[0] / 255, c[1] / 255, c[2] / 255);
         }
@@ -1052,11 +1051,10 @@ const occ = new Set();
       // WHY: the structure layers read captured records + generator caches whose failure
       // must not blank the scene — isolate them so terrain/features/roads still re-scene.
       try {
-      // LAYER 1 — THE REAL 0.2.5 TGEN CELL RECORDS (no hand-shaping): each 1024-unit
-      // cell's captured FUN_18022f120 output renders 1:1 — 64x64 24-byte records,
-      // byte[22]=kind (POIs 1-36 / decorated 37-255), byte[4]=elevation, rendered
-      // as voxel columns at the exact recorded heights/kinds. Outside captured
-      // cells, the real per-cell decisions (WD.buildCellStructure) still apply.
+      // LAYER 1 — per-cell structures. Captured FUN_18022f120 records are planner
+      // metadata (byte[22] kind, byte[4] elevation), not a solid column: extruding
+      // them drew the pole forest. Outside captured cells, view 64 still runs
+      // WD.buildCellStructure. The meshStep>1 column stand-in is not drawn.
       const WD = window.World2019, RS = window.RealStructures;
       const env = P.defaultEnv();
       const cPositions = [], cNorms = [], cColors = [], cIndices = [];
@@ -1064,71 +1062,25 @@ const occ = new Set();
       const cOcc = new Set();
       const cRaw = [];
       let structCount = 0;
-      // captured cells overlapping the view (cell = 1024 units)
-      const capCx0 = Math.floor(ox / 1024), capCx1 = Math.floor((ox + CS) / 1024);
-      const capCz0 = Math.floor(oz / 1024), capCz1 = Math.floor((oz + CS) / 1024);
-      for (let ccz = capCz0; ccz <= capCz1; ccz++) for (let ccx = capCx0; ccx <= capCx1; ccx++) {
-        const cell = WD.realCellRecords(ccx, ccz);
-        if (!cell) continue;
-        const org = WD.cellOrigin(ccx, ccz);
-        for (let ry = 0; ry < 64; ry++) for (let rx = 0; rx < 64; rx++) {
-          const rec = cell.records[ry * 64 + rx];
-          const kind = rec[22];
-          if (!kind) continue;
-          structCount++;
-          const elev = rec[4];
-          const cls = rec[15];
-          // the record's real geometry: a column of `elev/16` voxels at 16-unit pitch,
-          // colored by class (decorated) or kind (POIs); tops 1 voxel
-          const wx = org.x + rx * 16 - ox, wy = org.y + ry * 16 - oz;  // zone-local blocks
-          // Column base = the terrain surface at the column, not absolute 0 —
-          // absolute heights sink the column into the ground wherever the mesh
-          // sits above baseY.
-          const gi = Math.min(built.samples - 1, Math.max(0, Math.round(wx / built.pitch)));
-          const gj = Math.min(built.samples - 1, Math.max(0, Math.round(wy / built.pitch)));
-          const groundZ = built.heights[gj * built.samples + gi] - yRef;
-          const heightBlocks = Math.max(1, Math.round(elev / 8));
-          const col = kind <= 36
-            ? [(kind * 29) % 255, (kind * 71) % 255, (kind * 113) % 255]   // POIs: indexed tint (indicative)
-            : [104 + cls * 3, 112 + cls * 3, 88 + cls * 3];               // decorated: class shade
-          for (let zb = 0; zb < heightBlocks; zb++) {
-            const wz = groundZ + zb;
-            cRaw.push([wx, wy, wz, col]);
-            cOcc.add(wx + "|" + wy + "|" + wz);
-          }
-        }
-      }
+      // Captured FUN_18022f120 records are NOT solid columns. At the survey
+      // cell, 4095 of 4096 records have a non-zero byte[22] and byte[4] is an
+      // elevation (~120), so extruding round(elev/8) voxels painted every tile
+      // as a same-height pole: class shade [104,112,88] (light green once the
+      // shader doubles it) plus the kind<=36 index tint (kind 36 is blue
+      // [24,6,243]). The section generator only meshes a volume the decider
+      // made solid (STRUCTURES_ENGINE.md §5.4); a planner byte is not that.
+      // Same for the meshStep>1 column stand-in (zoneBuildingType → a thin
+      // placeholder box). Neither is drawn. Captured cells are skipped below
+      // so the per-cell fallback does not repaint them.
       // cells WITHOUT a capture fall back to the real per-cell decision code.
-// meshStep>1: buildCellStructure materialises every voxel (the Set that
-      // overflowed at a 1024 view). One column per cell; per-type placeholder
-      // colour like world2019.js wallC (real colours live in the baked pieces).
       const cellX0 = Math.floor(ox / 16) - 2, cellX1 = Math.floor((ox + CS) / 16) + 3;
       const cellZ0 = Math.floor(oz / 16) - 2, cellZ1 = Math.floor((oz + CS) / 16) + 3;
-      const columnLod = meshStep() > 1;
       for (let cyz = cellZ0; cyz <= cellZ1; cyz++) for (let cxx = cellX0; cxx <= cellX1; cxx++) {
-        // skip cells covered by a capture (already rendered 1:1)
+        // skip cells covered by a capture (the column stand-in is not its geometry)
         const ccx = Math.floor(cxx / 64), ccz = Math.floor(cyz / 64);
         if (WD.realCellRecords(ccx, ccz)) continue;
+        if (meshStep() > 1) continue; // no placeholder column; full voxels overflow a 1024 view
         const bx = cxx * 16 - ox, by = cyz * 16 - oz;
-        if (columnLod) {
-          const type = WD.zoneBuildingType(cxx, cyz); // NONE is 0; no voxel map
-          if (!type) continue;
-          structCount++;
-          const elev = WD.buildingHeightAt(type); // no record byte; published height fills elev
-          const heightBlocks = Math.max(1, Math.round(elev / 8));
-          const col = type <= 36
-            ? [(type * 29) % 255, (type * 71) % 255, (type * 113) % 255]
-            : [104 + (type & 31) * 3, 112 + (type & 31) * 3, 88 + (type & 31) * 3];
-          const gi2 = Math.min(built.samples - 1, Math.max(0, Math.round(bx / built.pitch)));
-          const gj2 = Math.min(built.samples - 1, Math.max(0, Math.round(by / built.pitch)));
-          const groundZ2 = built.heights[gj2 * built.samples + gi2] - yRef;
-          for (let zb = 0; zb < heightBlocks; zb++) {
-            const wz = groundZ2 + zb;
-            cRaw.push([bx, by, wz, col]);
-            cOcc.add(bx + "|" + by + "|" + wz);
-          }
-          continue;
-        }
         const st = WD.buildCellStructure(cxx, cyz);
         if (!st) continue;
         structCount++;

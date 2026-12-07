@@ -188,7 +188,12 @@
     ];
   };
   Painter.prototype.block = function (x, y, z, mat, scale) {
-    const c = this.colorAt(x, y, z);
+    const src = this.colorAt(x, y, z);
+    // colorAt returns this.lc / this.uc themselves when z is outside the span.
+    // Scaling that array in place wrote the brightness back into the gradient,
+    // so every later interior voxel compounded it (oak/evergreen trunks came
+    // out ~10000 instead of the authored ~300). C++ colorAt returns a value.
+    const c = [src[0], src[1], src[2]];
     if (scale && scale !== 1) { c[0] *= scale; c[1] *= scale; c[2] *= scale; }
     this.sink.put(x | 0, y | 0, z | 0, c, mat);
   };
@@ -653,6 +658,63 @@
    * it, matching Organic025.build's contract (app.js adds groundH - baseY).
    * Returned x/y are offsets from the anchor.
    */
+  // World.cpp:5245 rockColor, the temperature branch only. Undead and firelands
+  // are not threaded through (same omission as groundColors above).
+  function rockColor(x, y, z, temperature) {
+    const shade = noise(y * 0.1 + 98984.0, z * 0.4) + noise(x * 0.1, z * 0.4);
+    const s = (shade * 0.5 + 1.0) * 0.5;
+    let red = 210, green = 210, blue = 210;
+    if (temperature > 0.6) {
+      const t = Math.min(1, (temperature - 0.6) / 0.3);
+      blue = t * -130 + 210;
+      red = t * 110 + 210;
+      green = t * 10 + 210;
+    }
+    const k = 1 + s * 0.3;
+    return [red * k, green * k, blue * k];
+  }
+
+  // CaveBuilder.cpp:389 raiseBoulder + :372 ellipsoidContains.
+  // Zone.cpp:6356 draws BuildingBoulder this way (not the 0.2.5 shrine cross).
+  // The dome sits on the ground: height = max(0, z-centre), half-axes are
+  // size/2. Sizes are townSizeD / townSizeC (Zone.cpp:6252-6261, the boulder
+  // arm does not take the rock 64/40 override).
+  function boulder(worldX, worldZ, groundHeight) {
+    if (!Number.isFinite(groundHeight) || !P()) return [];
+    const ax = worldX | 0, az = worldZ | 0;
+    const zx = Math.floor(ax / 16), zy = Math.floor(az / 16);
+    const sizeX = townSizeD(zx, zy);
+    const sizeZ = townSizeC(zx, zy);
+    const temperature = W() ? W().sampleAt(ax, az).temperature : 0.5;
+    const out = [];
+    const lim = (sizeX * 0.5 + 2) | 0;
+    const top = (sizeZ * 0.5 + 2) | 0;
+    const hx = sizeX * 0.5, hz = sizeZ * 0.5;
+    for (let y = -lim; y <= lim; y++) {
+      for (let x = -lim; x <= lim; x++) {
+        for (let z = 0; z <= top; z++) {
+          const roughX = noise(y * 0.02 + 3432.0, z * 0.02 + 65465.0) * 0.25 + x / hx;
+          const roughY = noise(x * 0.02 + 4374.0, z * 0.02 + 7665.0) * 0.75 + y / hx;
+          const roughZ = noise(x * 0.04 + 4374.0, y * 0.04 + 9898.0) * 0.5 + z / hz;
+          if (roughX * roughX + roughY * roughY + roughZ * roughZ > 1) continue;
+          // rockColor is ~210. The feature mesher divides by 255 and solid.vert
+          // doubles, so the raw float clamps to white. 0.32 lands the grey near
+          // 0.55 after that double (a stone, not a slab of light).
+          const rc = rockColor(ax + x, az + y, (groundHeight | 0) + z, temperature);
+          out.push({
+            x: x, y: y, z: z,
+            c: [rc[0] * 0.32, rc[1] * 0.32, rc[2] * 0.32],
+            mat: 6,
+          });
+        }
+      }
+    }
+    out.species = "boulder";
+    out.width = sizeX;
+    out.height = sizeZ;
+    return out;
+  }
+
   function build(worldX, worldZ, biome, groundHeight) {
     if (!Number.isFinite(groundHeight) || !P() || !W()) return [];
     const ax = worldX | 0, az = worldZ | 0;
@@ -683,5 +745,8 @@
     return out;
   }
 
-  global.Trees2019 = { build: build, pickSpecies: pickSpecies, townSizeC: townSizeC, townSizeD: townSizeD };
+  global.Trees2019 = {
+    build: build, boulder: boulder, pickSpecies: pickSpecies,
+    townSizeC: townSizeC, townSizeD: townSizeD,
+  };
 })(typeof window !== "undefined" ? window : global);
