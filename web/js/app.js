@@ -664,13 +664,14 @@ function buildChunkMesh(cx, cz) {
       mesh.add(waterMesh);
     }
 
-    // FEATURE OBJECTS — the REAL landmark trees/rocks (verbatim 2019 LandmarkBuilder
-    // profiles: trunk taper + roots + branches + noise-displaced leaf ellipsoids /
-    // evergreen spiral discs / rocky peak). Class 0xe feature tiles = landmark spawns:
-    // cell-centre anchor (cellX*BlocksPerCell + 8, verbatim), species by the real
-    // climate mapping (temperature/humidity via World2019.sampleAt), dims from the
-    // record (width = one 16-unit cell, height = the record's occupancy). ALL voxels
-    // merge into ONE culled-face zone geometry (single draw call, hidden voxels culled).
+    // FEATURE OBJECTS — 2019 landmark trees (trees2019.js = LandmarkBuilder:
+    // BlockTree trunk discs + BlockLeaves noise-displaced ellipsoids, species by
+    // World.cpp:6267 zoneBuildingType). Class 0xe feature tiles are the spawn
+    // markers; the anchor is the tile centre.
+    // organic025.js stays loaded but is NOT called here. Its class 0x1f
+    // (FUN_1800e5ea0) is a 3-voxel-thick Leaves hedge around a forest-plot rim,
+    // and with b11 = 0 it only drew the hedge's near corner — the "trees" that
+    // were not trees. See .opencode-findings/cwo-tree-ground-truth-2026-12-07.md.
     const RS = window.RealStructures;
     const fPositions = [], fNorms = [], fColors = [], fIndices = [];
     let fvc = 0, featVoxCount = 0;
@@ -688,16 +689,21 @@ const occ = new Set();
       const tkey = f.tx + "," + f.tz;
       if (seenTiles.has(tkey)) continue; // defensive: never stamp the same tile twice
       seenTiles.add(tkey);
-// REAL organic builder (organic025.js = FUN_1800e5ea0, verified against
-      // the disassembly): tree/rock voxels from the game's own per-voxel walk,
-      // not the hand-written Landmark shapes. groundHeight is the terrain height
-      // under the cell; v.z returns relative to it.
+// 2019 LandmarkBuilder (trees2019.js), not the 0.2.5 hedge. Rocks have no
+      // 2019 tree recipe, so a rock-kind marker still takes the organic rock.
       const gi = Math.min(N - 1, ti + 8), gj = Math.min(N - 1, tj + 8); // exact tile centre, pitch-1 grid
       const groundH = H[gj * N + gi];
-      const shape = window.Organic025 ? window.Organic025.build(f.tx, f.tz, f.kind, groundH) : [];
+      const shape = (f.kind === "tree" && window.Trees2019)
+        ? window.Trees2019.build(ox + i, oz + j, f.kind, groundH)
+        : (window.Organic025 ? window.Organic025.build(f.tx, f.tz, f.kind, groundH) : []);
       featVoxCount += shape.length;
       for (const v of shape) {
-        const lx = ti + v.x, ly = tj + v.y, lz = (groundH - baseY) + v.z;
+        // Trees2019 returns offsets from the tile CENTRE (the anchor passed
+        // in). Organic025 returns offsets from the tile origin. A rock keeps
+        // the old placement; a tree is centred on the cell (i, j) = (ti+8, tj+8).
+        const lx = f.kind === "tree" ? i + v.x : ti + v.x;
+        const ly = f.kind === "tree" ? j + v.y : tj + v.y;
+        const lz = (groundH - baseY) + v.z;
         raw.push([lx, ly, lz, v.c]);
         occ.add(okey(lx, ly, lz));
       }
