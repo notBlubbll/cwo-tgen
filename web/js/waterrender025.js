@@ -224,9 +224,13 @@
    *   glint     vec2 per vertex, engine glint xy = (world & (4096-1))
    *   thickness float per vertex, flood depth in voxels
    */
-  function build(zoneOriginX, zoneOriginZ, sizeVoxels) {
-    const ox = zoneOriginX | 0;
-    const oz = zoneOriginZ | 0;
+   function build(zoneOriginX, zoneOriginZ, sizeVoxels) {
+     // Do NOT `| 0` here: survey-world origins exceed int32 (e.g. 2147485248),
+     // and the coercion wraps them negative, sampling a wrong origin and emitting
+     // sea sheets under unrelated terrain. Math.trunc is exact for every coordinate
+     // this viewer produces.
+     const ox = Math.trunc(zoneOriginX);
+     const oz = Math.trunc(zoneOriginZ);
     const n = sizeVoxels | 0;
     if (!(n > 0)) throw new Error("WaterRender025.build: sizeVoxels must be > 0");
 

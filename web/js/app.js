@@ -140,7 +140,15 @@ function onResize() {
       orbit.target.z + orbit.radius * sinPhi * Math.cos(orbit.theta)
     );
     camera.lookAt(orbit.target);
-    if (mapMode) { if (mapRT) renderer.render(mapRT.scene, mapRT.camera); return; } // MAP owns the panel
+    if (mapMode) {
+      // MAP owns the panel and never calls renderFrame(), so the post chain's
+      // last setRenderTarget (rtScene, postchain025.js render()) would still be
+      // bound and the journal render would land off-screen. Null restores the
+      // canvas. The chain rebinds its own targets on the next 3D frame.
+      if (mapRT) { renderer.setRenderTarget(null); renderer.render(mapRT.scene, mapRT.camera); }
+      return;
+    }
+    if (waterMat) waterMat.uniforms.uTime.value = (performance.now() - waterT0) / 1000;
     if (terrainGates.length) updateTerrainGates(); // per-frame draw.comp-style gate chain (plasma:351-367)
     if (__postProbe.enabled) {
       const gl = renderer.getContext();
@@ -276,6 +284,26 @@ function onResize() {
   // skipped outright, plasma:356); frustum sphere test + detail-distance drop
   // happen here every frame.
   let terrainGates = [];
+  // One water material for every baked sheet. uTime is a global clock
+  // (water.vert height() reads Constants.time, not a per-chunk phase —
+  // waterrender025.js:217-219), so one uniform drives every mesh. Created
+  // lazily: buildChunkMesh can run before the first frame.
+  let waterMat = null;
+  const waterT0 = performance.now();
+  function waterMaterial() {
+    if (waterMat) return waterMat;
+    waterMat = window.WaterRender025.material({
+      worldScale: VOXEL_SCALE,
+      // Fog reads view-space Z in scene units (waterrender025.js fragment,
+      // no /uWorldScale). 200 is the same noon distance the terrain port
+      // uses in that space (terrain-shader.js:69), so water fogs with the
+      // land. detailViewDistance IS in voxels: the vertex shader divides
+      // the scene distance by uWorldScale first.
+      fogDistance: 200,
+      detailViewDistance: DETAIL_VIEW_DISTANCE_W,
+    });
+    return waterMat;
+  }
   const _frustum = new THREE.Frustum();
   const _projView = new THREE.Matrix4();
   const _planeBuf = new Float32Array(24); // six world-space planes [nx,ny,nz,d]
@@ -344,7 +372,9 @@ function onResize() {
     for (const root of [b.mesh, b.feats, b.roads]) {
       root.traverse((o) => {
         if (o.geometry) o.geometry.dispose();
-        if (o.material) o.material.dispose();
+        // The water sheet shares one ShaderMaterial across every bake
+        // (waterMaterial). Disposing it here would kill the live sheets.
+        if (o.material && o.material !== waterMat) o.material.dispose();
       });
     }
   }
@@ -492,12 +522,10 @@ function buildChunkMesh(cx, cz) {
       if (SB) {
         const dec = SB.decide(wx, wz);
         sr = dec.rgb[0]; sg = dec.rgb[1]; sb = dec.rgb[2];
-        // Flooded-river columns store white BlockWater under the game's water
-        // shader (Zone.cpp:2048-2050); the viewer has no per-voxel water shading,
-        // so river tops take the sea-plane tint (0x2a4a8a, built below) instead.
-        // INFERRED — viewer-only substitution; dec.alpha/waterTop/submerged ride
-        // along for any consumer that wants the raw engine semantics.
-        if (dec.type === "WATER") { sr = 42; sg = 74; sb = 138; }
+        // WATER columns keep decide()'s own colour. The old remap to the
+        // sea-plane tint (42,74,138) was a display substitute for the flat
+        // overlay; the per-column water sheet (WaterRender025, below) now
+        // draws the surface, so the bed no longer needs a stand-in.
         // Flooded-column bookkeeping for the roads wiring (see floodMask decl).
         // WATER = water above the bed, WET = flooded column whose
         // village-flattened top fell at/below the bed (Zone.cpp:2040-2051);
@@ -659,26 +687,33 @@ function buildChunkMesh(cx, cz) {
     }
     const msMesh = performance.now() - tMesh0;
 
-    // WATER SURFACE: the game renders water voxels topping out at sea level; a
-    // transparent plane at SEA across the zone reads the same. The engine has no
-    // global plane — water is per-column (air below z<=0 becomes water,
-    // Zone.cpp:1188-1189; "the sea is simply height <= 0", findings §1.3) — so
-    // this stand-in plane belongs ONLY in bakes that actually contain sea
-    // columns (minH <= T.SEA). For a land bake (minH > SEA, e.g. 596 here) the
-    // formula (T.SEA - baseY + 0.15) puts the plane BELOW the slab's own bottom
-    // face (y=0), where it floats in the void and shows from side angles as a
-    // tiled sheet — the blue "plate" over the plain, previously masked by the
-    // roads025 post curtain that hung below every cell (now gated to stamped
-    // road cells). Sea bakes keep the plane exactly 0.15 above their sea beds.
-    if (minH <= T.SEA) {
-      const waterGeom = new THREE.PlaneGeometry(SZ * s, SZ * s);
-      const waterMesh = new THREE.Mesh(waterGeom, new THREE.MeshLambertMaterial({
-        color: 0x2a4a8a, transparent: true, opacity: 0.62, depthWrite: false,
-      }));
-      waterMesh.rotation.x = -Math.PI / 2;
-      waterMesh.position.set(SZ * s / 2, (T.SEA - baseY + 0.15) * s, SZ * s / 2);
-      waterMesh.userData.isWater = true;
-      mesh.add(waterMesh);
+    // WATER SURFACE: one top quad per flooded column (WaterRender025). The
+    // module emits zone-local X/Z and ABSOLUTE viewer-Y — columnSurface.y is
+    // TGen.SEA + native surface (waterrender025.js:201-204), the same scale as
+    // heightRaw. Terrain does not sit at that Y: each chunk rebases to its own
+    // baseY and placeBake then lifts the group by (baseY - zoneYRef) * s, so a
+    // column top lands at scene y = (hAt - zoneYRef) * s (app.js placeBake).
+    // The water group is parented under the same `mesh` (so it inherits that
+    // lift) and its local Y is -(baseY) * s: after the lift, scene y of a
+    // water quad is (c.y - zoneYRef) * s, which matches the terrain top of the
+    // same absolute height. Scale is the viewer's VOXEL_SCALE; the shader's
+    // uWorldScale must be the same number or the wave/thickness/detail terms
+    // read scene units as voxels. A dry bake (no sea, no flood) builds nothing.
+    let waterMeta = null;
+    const WR = window.WaterRender025;
+    if (WR) {
+      const wdata = WR.build(ox, oz, SZ);
+      waterMeta = wdata.meta;
+      if (wdata.meta.quads) {
+        const wgeom = new THREE.BufferGeometry();
+        WR.bindGeometry(wgeom, wdata);
+        const wm = new THREE.Mesh(wgeom, waterMaterial());
+        wm.position.y = -baseY * s;
+        wm.scale.setScalar(s);
+        wm.renderOrder = 1;
+        wm.userData.isWater = true;
+        mesh.add(wm);
+      }
     }
 
     // FEATURE OBJECTS — 2019 landmark trees (trees2019.js = LandmarkBuilder:
@@ -861,7 +896,7 @@ const occ = new Set();
         g.setIndex(rIndices); return g; })(),
       window.TerrainShader.terrainMaterial());
 
-    return { mesh, feats, roads, mat, triangles: Math.round(triCount + fvc / 3 + rvc / 3), cells: N * N, minH, maxH, landFrac: landN / (N * N), baseY, heights: H, pitch: 1, samples: N, roadCells: roadCellCount, chunks, segs: K, quads: quadTotal, verts: vertCount, chunksBuilt: chunkBuilt, msGrid, msMesh };
+    return { mesh, feats, roads, mat, triangles: Math.round(triCount + fvc / 3 + rvc / 3), cells: N * N, minH, maxH, landFrac: landN / (N * N), baseY, heights: H, pitch: 1, samples: N, roadCells: roadCellCount, chunks, segs: K, quads: quadTotal, verts: vertCount, chunksBuilt: chunkBuilt, msGrid, msMesh, water: waterMeta };
   }
 
   function markerSprite(color, label, small) {
@@ -1667,6 +1702,15 @@ bindToolbar();
     get camera() { return camera; },
     get modelRoot() { return modelRoot; },
     get postchain() { return postchain; },
+  };
+  // Live-verify helper: tick() owns the camera, so a one-shot position set is
+  // overwritten next frame. This snaps the orbit and stays until the next load.
+  window.__cwoFrame = function (x, y, z, radius, theta, phi) {
+    orbit.desiredTarget.set(x, y, z);
+    orbit.target.copy(orbit.desiredTarget);
+    if (radius != null) { orbit.targetRadius = radius; orbit.radius = radius; }
+    if (theta != null) { orbit.targetTheta = theta; orbit.theta = theta; }
+    if (phi != null) { orbit.targetPhi = phi; orbit.phi = phi; }
   };
   window.__cwoDbg = function () {
     return {
