@@ -107,13 +107,12 @@
  *     `% 100 < 65` reinterprets linkDirections' 65% single-direction branch
  *     (RN:406-411) per direction with the cited nextLink salts (RN:332/387);
  *     style = 1 + mix%8 within the cited 1-8 range (RN:336-338).
- *   - Paving colour: the FUN_1800fd5b0 road-palette formulae carried by
- *     roads025.js:104-115 (sibling road emitter; FUN_1800ed5e0 itself emits no
- *     coloured voxels — its colours belong to the object records), keyed with
- *     roads025.js:78-91's seed/coin chain; +-6 per-cell jitter from cited salt
- *     0x1cde2437 (F:142); ring parity / seam style shift lightness slightly.
- *   - Prop voxel colours: base palette scaled per object type (names unmapped,
- *     F:375 OPEN).
+  *   - Prop voxel colours: the FUN_1800fd5b0 road-palette formulae
+  *     (roads025.js:104-115; FUN_1800ed5e0 itself emits no coloured voxels),
+  *     keyed with roads025.js:78-91's seed/coin chain, then scaled per object
+  *     type (names unmapped, F:375 OPEN). There is no full-cell paving cap:
+  *     that inference painted every stamped cell as a sheet. The deck is
+  *     roads025.js.
  *   - Water suppression: real gates are the water-aggregate lanesum <= 0.5
  *     (DAT_1804fb6e8) and chooseLinkEnd's dry-floor > 505 (RN:458); neither is
  *     evaluable without the game's voxel/water aggregates, so the stand-in is
@@ -544,10 +543,13 @@
   }
 
   /**
-   * Road-surface voxels for one 16-unit cell (structure-cell indices cx, cz).
-   * Paving: full-cell cap on dry columns (water-suppression stand-in, header).
-   * Props: FUN_1800ed5e0 strip samples — 8 per axis bit at step 2 on the cell's
-   * centre line (D:105/:107/:161, D:241/:296), object type (mix(h)&3)+5 (D:193-194).
+   * Object-record voxels for one 16-unit road cell (structure-cell indices cx, cz).
+   * FUN_1800ed5e0 does not fill a paving cap. It appends object records along the
+   * strip (D:185-203 / D:320-338): 8 samples per axis bit, step 2, on the cell
+   * centre line (D:105/:107/:161, D:241/:296), type (mix(h)&3)+5 (D:193-194).
+   * The roadway deck is FUN_1800fd5b0 (roads025.js), drawn by the viewer.
+   * A full-cell cap here was an inference and is what painted every stamped
+   * cell as an orange sheet on the terrain (zone (108,54)).
    */
   function surface(cx, cz, opts) {
     opts = opts || {};
@@ -580,15 +582,6 @@
         ((roll(s + 2) + 0x50) % 40) * 0.9,
       ];
     }
-    // Per-cell jitter, cited salt 0x1cde2437 (variant coin, F:142). Jitter amount INFERRED.
-    var jit = (mix(u32(Math.imul(cx, 0x165667b1) + Math.imul(cz, 0x27d4eb2f) + 0x1cde2437)) % 13) - 6;
-    // Ring parity / seam style lightness shifts (INFERRED, header).
-    var tint = (e.parity ? 5 : 0) + (e.style ? (e.style - 4) : 0);
-    var pave = [
-      halfByte(base[0] + jit + tint),
-      halfByte(base[1] + jit + tint),
-      halfByte(base[2] + jit + tint),
-    ];
     var PROP_SCALE = [0.45, 0.6, 0.75, 0.9];       // INFERRED: type names 5-8 unmapped (F:375)
 
     var out = [];
@@ -601,13 +594,8 @@
       hg[lz * 16 + lx] = h < sea ? -1 : h;         // water suppression stand-in (header)
     }
 
-    // Paving: full-cell discrete cap, mat 6 = the byte FUN_180110440 actually stores
-    // for the road-surface fills (roads025.js:117-121, descriptor[0x28]).
-    for (var pz = 0; pz < 16; pz++) for (var px2 = 0; px2 < 16; px2++) {
-      var hh = hg[pz * 16 + px2];
-      if (hh < 0) continue;
-      out.push({ x: wx0 + px2, y: hh, z: wz0 + pz, c: pave, mat: 6, kind: "pave" });
-    }
+    // No full-cell cap. FUN_180110440's mat-6 roadway fill belongs to
+    // FUN_1800fd5b0 (roads025.js), not to this strip emitter. Props only.
 
     // Props: strip samples per axis bit (D:164-213 z-strip / D:300-348 x-strip).
     if (e.ax & 1) {

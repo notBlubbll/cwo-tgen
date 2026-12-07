@@ -814,8 +814,14 @@ const occ = new Set();
     // top over flat low ground and won the depth test as one contiguous
     // grey-green sheet — the "light-cyan slab" over zone (24,20)'s plain.
     // Stamped cells only + flooded-column suppression (Zone.cpp:2040-2051
-    // floods place no road) + the +0.02 coplanar lift below (same fix as the
-    // roadnet caps, app.js:635-637).
+    // floods place no road). build(cell, cell, 0) returns y relative to a
+    // ground of 0: the deck course is y = -1 (roads025.js:170-174) and the
+    // pier/post stacks run down to y = -20 (roads025.js:128-152). The slope
+    // wedge that would raise the deck toward a neighbour cell is OPEN and
+    // flat (roads025.js:160-164), so anchoring every voxel to the cell-CENTRE
+    // height left the deck floating over lower terraces and the piers hanging
+    // in the air as table legs (zone (108,54), roads-only). Draw the deck
+    // course only, on each column's own top.
     const roadCells = window.RoadNet025 ? window.RoadNet025.cells(ox, oz, ox + SZ, oz + SZ) : [];
     const roadCellSet = new Set(roadCells.map((rc) => rc.cx + "," + rc.cz));
     const rPositions = [], rColors = [], rNormals = [], rIndices = [];
@@ -826,18 +832,16 @@ const occ = new Set();
           if (!roadCellSet.has(ctx + "," + ctz)) continue; // no road stamp -> no road emitter
           const posts = window.Roads025.build(ctx, ctz, 0);
           if (!posts.length) continue;
-          const gi = Math.min(N - 1, Math.max(0, ctx * 16 + 8 - ox));
-          const gj = Math.min(N - 1, Math.max(0, ctz * 16 + 8 - oz));
-          const groundZ = H[gj * N + gi] - baseY;
           for (const v of posts) {
+            if (v.y !== -1) continue;                       // deck course only; piers are the legs
             const vxi = ctx * 16 + v.x - ox, vzi = ctz * 16 + v.z - oz;
             if (vxi < 0 || vxi >= N || vzi < 0 || vzi >= N) continue;
             if (floodMask[vzi * N + vxi]) continue;        // flooded column: no road
-            const x0 = (ctx * 16 + v.x - ox) * s, z0 = (ctz * 16 + v.z - oz) * s;
-            // +0.02 scene-units (~1/4 voxel): the band would otherwise be exactly
-            // COPLANAR with the terrain column top face and lose the depth test
-            // (same convention as the roadnet paving caps below).
-            const y0 = (groundZ + v.y) * s + 0.02;
+            const x0 = vxi * s, z0 = vzi * s;
+            // groundHeight was 0, so v.y = -1 is one below the surface.
+            // +1 puts the deck on this column's top. +0.02 wins the depth
+            // test against that top face.
+            const y0 = (H[vzi * N + vxi] - baseY + v.y + 1) * s + 0.02;
             rPositions.push(x0, y0, z0, x0, y0, z0 + s, x0 + s, y0, z0 + s, x0 + s, y0, z0);
             // Up-normals: solid.vert does normalize(normalMatrix*normal); with the
             // attribute absent the generic (0,0,0) makes lighting NaN/black (the
@@ -850,17 +854,15 @@ const occ = new Set();
     }
     // REAL discrete road cells (roadnet025.js): village ring/cross-street stamps
     // (FUN_180254500 stores, F:135-157) + seam corridors (FUN_180376ab0 axis bits,
-    // F:202-214) consumed by the FUN_1800ed5e0 strip rules (D:81-349). One flat
-    // paving cap per stamped cell + object-record props (types 5-8) on the strip
-    // centre lines — discrete geometry, not a per-voxel field loop.
+    // F:202-214) consumed by the FUN_1800ed5e0 strip rules (D:81-349). The
+    // emitter's product is the object-record props (types 5-8) on the strip
+    // centre lines — not a per-cell paving sheet. The deck is the Roads025
+    // course above.
     let roadCellCount = 0;
     if (window.RoadNet025) {
       const RN = window.RoadNet025;
-      // Heights snap to THIS mesh's LOD grid so paving sits flush on the terrain.
-      // Heights snap to the COARSE sample stride (meshStep), exactly like the
-      // pre-voxel-mesher viewer: paving caps keyed off per-voxel-exact column
-      // tops turn the dense roadnet stamping into a contiguous sheet; the old
-      // corner-sample heights keep the caps reading as discrete paving.
+      // Prop heights snap to this mesh's column grid (meshStep is 1 at view 64)
+      // so the strip markers sit on the same tops as the deck.
       const STEP = meshStep();
       const heightAtMesh = (wx, wz) => {
         const gi = Math.min(N - 1, Math.max(0, Math.round((wx - ox) / STEP)));
@@ -879,8 +881,8 @@ const occ = new Set();
         const vox = RN.surface(rc.cx, rc.cz, { heightAt: heightAtMesh, sea: T.SEA });
         for (const v of vox) {
           const x0 = (v.x - ox) * s, z0 = (v.z - oz) * s;
-          // +0.02 scene-units (~1/4 voxel): the paving cap would otherwise be exactly
-          // COPLANAR with the terrain column top face and lose the depth test.
+          // Props are stored one voxel above the column (roadnet025 y = h+1).
+          // +0.02 keeps that marker off the deck's depth.
           const y0 = (v.y - baseY) * s + 0.02;
           rPositions.push(x0, y0, z0, x0, y0, z0 + s, x0 + s, y0, z0 + s, x0 + s, y0, z0);
           for (let k = 0; k < 4; k++) { rNormals.push(0, 1, 0); rColors.push(v.c[0] / 255, v.c[1] / 255, v.c[2] / 255); }
@@ -1069,6 +1071,7 @@ const occ = new Set();
       orbit.targetRadius = Math.max(9, zoneSize * 1.45);
       publishBake("done");
       setBakeStatus("");
+      if (gridHelper) gridHelper.visible = showGrid;
       const zoneCells = zoneOff.reduce((n, b) => n + b.cells, built.cells);
       const zoneTris = zoneOff.reduce((n, b) => n + b.triangles, built.triangles);
       updateHUD(built, sites, { cells: zoneCells, tris: zoneTris, tiles: (CS < 1024 ? 1024 / CS : 1) });
@@ -1143,18 +1146,21 @@ const occ = new Set();
         const ccx = Math.floor(cxx / 64), ccz = Math.floor(cyz / 64);
         if (WD.realCellRecords(ccx, ccz)) continue;
         if (meshStep() > 1) continue; // no placeholder column; full voxels overflow a 1024 view
-        const bx = cxx * 16 - ox, by = cyz * 16 - oz;
         const st = WD.buildCellStructure(cxx, cyz);
         if (!st) continue;
         structCount++;
-        // Per-voxel path (64 view): ground the structure on the terrain surface
-        // at the cell centre so it sits ON the mesh, not at absolute height.
-        const gi3 = Math.min(built.samples - 1, Math.max(0, Math.round(bx / built.pitch)));
-        const gj3 = Math.min(built.samples - 1, Math.max(0, Math.round(by / built.pitch)));
-        const groundZ3 = built.heights[gj3 * built.samples + gi3];
+        // buildCellStructure already stores absolute world voxels: x/y are
+        // cell*16 + local (world2019.js put/box) and z is the 0-based
+        // structure level (World2019.height, sea = 0). heightRaw is that
+        // level + LEVEL_TO_VIEWER (500). Adding the cell origin and the
+        // terrain height on top of that parked the mesh hundreds of scene
+        // units away and one terrain-height too high (off-screen blocks at
+        // zone (108,54)). Scene y matches the terrain convention
+        // (heightRaw - yRef) * s.
+        const structSea = (WD.LEVEL_TO_VIEWER != null) ? WD.LEVEL_TO_VIEWER : 500;
         for (const [key, c] of st.vox) {
           const [x, y, z] = key.split(",").map(Number);
-          const wx = bx + x, wy = by + y, wz = groundZ3 + z - yRef;
+          const wx = x - ox, wy = y - oz, wz = z + structSea - yRef;
           cRaw.push([wx, wy, wz, c]);
           cOcc.add(wx + "|" + wy + "|" + wz);
         }
@@ -1210,7 +1216,10 @@ const occ = new Set();
     }
 
     scene.add(modelRoot);
-    gridHelper.visible = showGrid;
+    // The blue GridHelper reads as a floor while neighbour tiles are still
+    // missing (the "tables standing on a grid" mid-bake shot). Hide it until
+    // the zone bake finishes; the toggle still wins once phase=done.
+    gridHelper.visible = showGrid && pending.length === 0;
     evictBakeCache(liveZones); // LRU: displayed zones always stay; spare zones capped + disposed
 
     // Cold zone: frame the focused chunk (the only mesh that exists yet) so the
