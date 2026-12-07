@@ -320,6 +320,15 @@ function onResize() {
   let _cacheViewSize = VIEW_SIZE;  // VIEW_SIZE cycle invalidates every baked geometry
   let _bakeHits = 0, _bakeMisses = 0, _bakeFreshMs = 0, _bakeFreshGridMs = 0, _bakeFreshMeshMs = 0;
   let _zoneBakeGen = 0; // bumped on every loadChunk; a sliced zone bake aborts when it changes
+  // One shared scene-Y origin per GAME ZONE. Each chunk bake rebases to its OWN
+  // baseY (minH-1, buildChunkMesh) so its 32-voxel segments stay valid, which
+  // puts a column's top at scene y = (hAt - baseY) * s. Neighbouring chunks of
+  // one zone have different baseY (zone (110,30) spans ~100 voxels), so equal
+  // heights landed (baseY_a - baseY_b) * s apart and the terrain broke into
+  // the black wedges between tiles. zoneYRef is a single reference for the
+  // whole zone; placeBake shifts every bake by (baseY - zoneYRef) * s so a
+  // column's top is (hAt - zoneYRef) * s everywhere and the tiles meet.
+  const _zoneYRef = new Map(); // zoneKeyOf(cx,cz) -> reference voxel height
 
   function zoneKeyOf(cx, cz) {
     return Math.floor((cx * VIEW_SIZE) / ZONE_UNITS) + "," +
@@ -343,7 +352,35 @@ function onResize() {
   function resetBakeCache() {
     for (const z of _bakeCache.values()) for (const b of z.chunks.values()) disposeBake(b);
     _bakeCache.clear();
+    _zoneYRef.clear();
     _cacheViewSize = VIEW_SIZE;
+  }
+
+  // Stable per-zone scene-Y reference: the lowest coarse sample of the zone,
+  // minus one (the same -1 the per-chunk baseY uses, so the lowest ground sits
+  // just above y=0 instead of being skipped as a height-0 column). Coarse on
+  // purpose — only the absolute offset depends on it; tile alignment is exact
+  // for ANY shared reference. Cached for the zone's lifetime, so panning inside
+  // a zone never re-anchors the scene.
+  function zoneYRef(cx, cz) {
+    const zk = zoneKeyOf(cx, cz);
+    const cached = _zoneYRef.get(zk);
+    if (cached !== undefined) return cached;
+    const T = window.TGen;
+    const zx = Math.floor((cx * VIEW_SIZE) / ZONE_UNITS);
+    const zz = Math.floor((cz * VIEW_SIZE) / ZONE_UNITS);
+    const x0 = zx * ZONE_UNITS, z0 = zz * ZONE_UNITS;
+    const STEP = 64;
+    let m = Infinity;
+    for (let j = 0; j <= ZONE_UNITS; j += STEP) {
+      for (let i = 0; i <= ZONE_UNITS; i += STEP) {
+        const h = T.heightRaw(x0 + i, z0 + j);
+        if (h < m) m = h;
+      }
+    }
+    const ref = Math.round(m) - 1;
+    _zoneYRef.set(zk, ref);
+    return ref;
   }
 
   function chunkIsCached(cx, cz) {
@@ -376,14 +413,18 @@ function onResize() {
     return b;
   }
 
-  function placeBake(b, offX, offZ) {
+  function placeBake(b, offX, offZ, yRef) {
     // Re-parent bookkeeping: positions are reset on EVERY add (an entry moves
     // between focus-corner and neighbour-offset roles across loads), and the
     // bake's terrain material re-syncs the wireframe toggle (buildChunkMesh only
     // bakes it at build time; feats/roads/water never take wireframe — parity).
-    b.mesh.position.set(offX, 0, offZ);
-    b.feats.position.set(offX, 0, offZ);
-    b.roads.position.set(offX, 0, offZ);
+    // yRef is the zone's shared scene-Y origin (zoneYRef); shifting by the
+    // bake's own baseY puts every chunk, its trees, roads and water on one
+    // height scale: scene y = (height - yRef) * s. See _zoneYRef above.
+    const yOff = (b.baseY - yRef) * VOXEL_SCALE;
+    b.mesh.position.set(offX, yOff, offZ);
+    b.feats.position.set(offX, yOff, offZ);
+    b.roads.position.set(offX, yOff, offZ);
     b.mat.wireframe = wireframeMode;
   }
 
@@ -506,14 +547,18 @@ function buildChunkMesh(cx, cz) {
     // one voxel lower gives every column height >= 1 and seals the holes; the
     // water plane moves with baseY and stays 0.15 above sea-bed tops.
     const baseY = minH - 1;
-    // Exact per-voxel column sampler for the provider; beyond the extent it
-    // nearest-extends the edge column, which stitches seamlessly with the
-    // neighbour buildChunkMesh calls (their edge column IS this value).
+    // Exact per-voxel column sampler for the provider. Inside this chunk the
+    // baked grid is authoritative. The mesher also reads a 4-voxel skirt past
+    // every 32-chunk (gx,gz in -4..35, voxelmesher025.js:138-141) so it can emit
+    // the step wall against the neighbour column. Nearest-extending THIS chunk's
+    // edge made both sides of a chunk border believe the neighbour matched them,
+    // so that wall was never built and slopes opened into black wedges. The skirt
+    // therefore samples the real column — the same round(heightRaw) the neighbour
+    // chunk bakes into its own grid.
     const hAt = (wx, wz) => {
-      let i = wx - ox, j = wz - oz;
-      if (i < 0) i = 0; else if (i >= N) i = N - 1;
-      if (j < 0) j = 0; else if (j >= N) j = N - 1;
-      return H[j * N + i];
+      const i = wx - ox, j = wz - oz;
+      if (i >= 0 && i < N && j >= 0 && j < N) return H[j * N + i];
+      return Math.round(T.heightRaw(wx, wz));
     };
 
     // ---- per-voxel chunk meshes: VoxelMesher025.buildChunk ----------------------
@@ -864,8 +909,9 @@ const occ = new Set();
       liveZones.add(zoneKeyOf(bx, bz));
       return b;
     };
+    const yRef = zoneYRef(cx, cz); // shared scene-Y origin for every chunk of this zone
     const built = grab(cx, cz);
-    placeBake(built, 0, 0);
+    placeBake(built, 0, 0, yRef);
     modelRoot.add(built.mesh);
     modelRoot.add(built.feats);
     modelRoot.add(built.roads);
@@ -887,7 +933,7 @@ const occ = new Set();
         if (chunkIsCached(cx + dx, cz + dz)) {
           const nb = grab(cx + dx, cz + dz);
           const offX = dx * CS * VOXEL_SCALE, offZ = dz * CS * VOXEL_SCALE;
-          placeBake(nb, offX, offZ);
+          placeBake(nb, offX, offZ, yRef);
           modelRoot.add(nb.mesh);
           modelRoot.add(nb.feats);
           modelRoot.add(nb.roads);
@@ -906,7 +952,12 @@ const occ = new Set();
     terrainGates = [];
     const R_GATE = 16 * Math.sqrt(3) * VOXEL_SCALE;
     const addGates = (b, offX, offZ) => {
-      for (const c of b.chunks) terrainGates.push({ mesh: c.mesh, center: [c.lx + offX, c.ly, c.lz + offZ], radius: R_GATE });
+      // Chunk centres are baked relative to the chunk's own baseY; placeBake
+      // lifts the group by (baseY - yRef) * s, and the gate sphere is only
+      // ~2 scene units, so the lift has to be in the centre or the frustum
+      // test drops the mesh (a hole) once the camera frames the shared origin.
+      const offY = (b.baseY - yRef) * VOXEL_SCALE;
+      for (const c of b.chunks) terrainGates.push({ mesh: c.mesh, center: [c.lx + offX, c.ly + offY, c.lz + offZ], radius: R_GATE });
     };
     addGates(built, 0, 0);
     for (const nb of zoneOff) addGates(nb, nb.gateOffX, nb.gateOffZ);
@@ -946,7 +997,7 @@ const occ = new Set();
     const finishSlice = () => {
       if (bakeGen !== _zoneBakeGen || modelRoot !== root) return;
       const zoneSize = (CS < 1024 ? 1024 : CS) * VOXEL_SCALE;
-      orbit.desiredTarget.set(zoneSize / 2, 1, zoneSize / 2);
+      orbit.desiredTarget.set(zoneSize / 2, ((built.minH + built.maxH) * 0.5 - yRef) * VOXEL_SCALE, zoneSize / 2);
       orbit.targetRadius = Math.max(9, zoneSize * 1.45);
       publishBake("done");
       setBakeStatus("");
@@ -962,7 +1013,7 @@ const occ = new Set();
       try {
         const nb = grab(cx + dx, cz + dz);
         const offX = dx * CS * VOXEL_SCALE, offZ = dz * CS * VOXEL_SCALE;
-        placeBake(nb, offX, offZ);
+        placeBake(nb, offX, offZ, yRef);
         root.add(nb.mesh);
         root.add(nb.feats);
         root.add(nb.roads);
@@ -1029,7 +1080,7 @@ const occ = new Set();
           // sits above baseY.
           const gi = Math.min(built.samples - 1, Math.max(0, Math.round(wx / built.pitch)));
           const gj = Math.min(built.samples - 1, Math.max(0, Math.round(wy / built.pitch)));
-          const groundZ = built.heights[gj * built.samples + gi] - built.baseY;
+          const groundZ = built.heights[gj * built.samples + gi] - yRef;
           const heightBlocks = Math.max(1, Math.round(elev / 8));
           const col = kind <= 36
             ? [(kind * 29) % 255, (kind * 71) % 255, (kind * 113) % 255]   // POIs: indexed tint (indicative)
@@ -1064,7 +1115,7 @@ const occ = new Set();
             : [104 + (type & 31) * 3, 112 + (type & 31) * 3, 88 + (type & 31) * 3];
           const gi2 = Math.min(built.samples - 1, Math.max(0, Math.round(bx / built.pitch)));
           const gj2 = Math.min(built.samples - 1, Math.max(0, Math.round(by / built.pitch)));
-          const groundZ2 = built.heights[gj2 * built.samples + gi2] - built.baseY;
+          const groundZ2 = built.heights[gj2 * built.samples + gi2] - yRef;
           for (let zb = 0; zb < heightBlocks; zb++) {
             const wz = groundZ2 + zb;
             cRaw.push([bx, by, wz, col]);
@@ -1082,7 +1133,7 @@ const occ = new Set();
         const groundZ3 = built.heights[gj3 * built.samples + gi3];
         for (const [key, c] of st.vox) {
           const [x, y, z] = key.split(",").map(Number);
-          const wx = bx + x, wy = by + y, wz = groundZ3 + z - built.baseY;
+          const wx = bx + x, wy = by + y, wz = groundZ3 + z - yRef;
           cRaw.push([wx, wy, wz, c]);
           cOcc.add(wx + "|" + wy + "|" + wz);
         }
@@ -1123,7 +1174,7 @@ const occ = new Set();
       for (const p of sites) {
         const localX = (p.cx - ox) * VOXEL_SCALE, localZ = (p.cz - oz) * VOXEL_SCALE;
         const groundHq = Math.round(T.heightRaw(p.cx, p.cz));
-        const groundY = (groundHq - built.baseY) * VOXEL_SCALE;
+        const groundY = (groundHq - yRef) * VOXEL_SCALE;
         const unit2 = new THREE.BoxGeometry(1, 1, 1);
         const pin = new THREE.Mesh(unit2, new THREE.MeshLambertMaterial({ color: 0xf5b942 }));
         pin.scale.set(1.2 * VOXEL_SCALE, 6 * VOXEL_SCALE, 1.2 * VOXEL_SCALE);
@@ -1145,7 +1196,7 @@ const occ = new Set();
     // view isn't an empty 1024-unit window. finishSlice pulls back to the zone
     // once the sliced neighbours have landed.
     const frameSize = pending.length ? CS * VOXEL_SCALE : (CS < 1024 ? 1024 : CS) * VOXEL_SCALE;
-    orbit.desiredTarget.set(frameSize / 2, 1, frameSize / 2);
+    orbit.desiredTarget.set(frameSize / 2, ((built.minH + built.maxH) * 0.5 - yRef) * VOXEL_SCALE, frameSize / 2);
     orbit.targetRadius = Math.max(9, frameSize * 1.45);
 
     const zoneCells = zoneOff.reduce((n, b) => n + b.cells, built.cells);
