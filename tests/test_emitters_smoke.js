@@ -53,3 +53,59 @@ for (const [x, z] of [[0, 0], [3, 7], [100, 250], [12345, 67890], [-4, 19]]) {
     "real", organic._radius(organic._fields(x, z, "tree")), rv.length, rc.reach.toFixed(2),
     "stand-in", standIn._radius(standIn._fields(x, z, "tree")), sv.length, sc.reach.toFixed(2));
 }
+
+// Species + size from the merged POI placer (tgen.js tileRec.species / sizeByte),
+// drawn by the 2019 builders. The old path rolled species from climate and size
+// from townSizeC/D, which is flat across a forest; this one follows the placer.
+const web = (f) => path.resolve(__dirname, "..", "web", "js", f);
+global.window = global;
+require(web("tgen.js"));
+require(web("places2019.js"));
+require(web("world2019.js"));
+require(web("trees2019.js"));
+require(web("rocks025.js"));
+const T = global.TGen, Trees = global.Trees2019, Rocks = global.Rocks025;
+const NAME = { 1: "oak", 2: "oak", 3: "evergreen", 4: "birch", 5: "palm", 6: "jungle" };
+
+function forestGrid(label, tx0, tz0, n) {
+  const sp = {}, drawn = {}, sizes = [];
+  let trees = 0, rocks = 0, vox = 0, rockVox = 0, bad = 0;
+  const t0 = Date.now();
+  for (let tz = tz0; tz < tz0 + n; tz++) for (let tx = tx0; tx < tx0 + n; tx++) {
+    const r = T.tileRec(tx, tz);
+    const s = r.species | 0;
+    if (s >= 1 && s <= 6) {
+      sp[NAME[s]] = (sp[NAME[s]] || 0) + 1;
+      sizes.push(r.sizeByte);
+      // one draw per species bucket, capped — building every tree is the viewer's job
+      if ((drawn[s] || 0) < 2) {
+        const shape = Trees.build(tx * 16 + 8, tz * 16 + 8, "tree", 600, { species: NAME[s], size: r.sizeByte });
+        drawn[s] = (drawn[s] || 0) + 1;
+        if (!shape.length || shape.species !== NAME[s]) bad++;
+        vox += shape.length;
+        if (shape.width !== r.sizeByte) bad++;
+      }
+      trees++;
+    }
+    if (r.k === 0xe && r.cA < 0.5) {
+      rocks++;
+      if (rocks <= 3) {
+        const shape = Rocks.build(tx, tz, 9, 600);
+        if (!shape.length || shape.mat && false) bad++;
+        if (shape.kind !== 9) bad++;
+        rockVox += shape.length;
+        if (shape.some((v) => v.mat !== 6)) bad++;
+      }
+    }
+  }
+  sizes.sort((a, b) => a - b);
+  const lo = sizes.length ? sizes[0] : "-", hi = sizes.length ? sizes[sizes.length - 1] : "-";
+  console.log(label, "trees", trees, "species", JSON.stringify(sp),
+    "size", lo + ".." + hi, "(" + sizes.length + ")",
+    "drawn-vox", vox, "rocks(cA<0.5 on 0xe)", rocks, "rock-vox(3)", rockVox,
+    "bad", bad, "ms", Date.now() - t0);
+}
+// area 0: the placer-merge smoke grid. Species here are oak/evergreen/birch only.
+forestGrid("area0", 0, 0, 64);
+// area (5,25): a forest-index area, the one that stamps palm and jungle.
+forestGrid("area5-25", 5 * 64, 25 * 64, 64);
